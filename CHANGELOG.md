@@ -7,6 +7,8 @@ notes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-30
+
 ### Added
 
 - Godot plugin: Godot games (4.5 or later) exported for Android can update themselves. Each release
