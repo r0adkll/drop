@@ -217,7 +217,8 @@ paths:
         For a Private product (ADR 0014, ADR 0020). The app shows `userCode` and sends the Tester to
         `verificationUri`, then polls with `signInId` no more often than `interval` seconds. `503
         sign_in_unavailable` when the deployment hasn't set up sign-in, or its GitHub App's device
-        flow is off.
+        flow is off. `503 github_unavailable`, with `Retry-After`, when GitHub keeps refusing for now: try
+        again.
       responses:
         "201":
           description: A sign-in in progress.
@@ -721,6 +722,7 @@ components:
         - sign_in_required
         - no_access
         - sign_in_unavailable
+        - github_unavailable
     SignIn:
       type: object
       additionalProperties: false

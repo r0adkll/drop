@@ -28,6 +28,9 @@ notes.
   UI. An exhaustive `when` over `UpdateCheckResult` needs a `NoAccess` branch.
 - Godot plugin: private games sign in through the Update sheet. Checks can answer `"no_access"`,
   and `Drop.signed_in_as()`, `Drop.sign_out()` and the `sign_in_changed` signal are new.
+- Server and SDK: GitHub sometimes rate-limits the device flow for Cloudflare's shared IPs. Drop
+  retries it and answers `503 github_unavailable` if GitHub still refuses, and the SDK tries
+  again before showing an error.
 
 ## [0.7.0] - 2026-11-30
 

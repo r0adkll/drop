@@ -1,7 +1,9 @@
 package com.r0adkll.drop
 
 import com.r0adkll.drop.api.apis.DefaultApi
+import com.r0adkll.drop.api.infrastructure.HttpResponse as ApiResponse
 import com.r0adkll.drop.api.models.ErrorCode
+import com.r0adkll.drop.api.models.SignIn
 import com.r0adkll.drop.api.models.SignInPoll
 import com.r0adkll.drop.api.models.SignInPollResult
 import io.ktor.client.HttpClientConfig
@@ -65,16 +67,30 @@ public class SignInClient(
    */
   public fun signIn(onSignedIn: suspend (token: String, login: String) -> Unit): Flow<SignInState> = flow {
     emit(SignInState.Starting)
-    val start = try {
-      api.startSignIn()
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      emit(SignInState.Failed("Signing in couldn't reach the server.", e))
-      return@flow
+    // GitHub limits its device flow by IP, which a Worker shares, so Drop can answer
+    // github_unavailable now and then: try again a few seconds later before giving up.
+    var start: ApiResponse<SignIn>? = null
+    var failure: SignInState.Failed? = null
+    for (attempt in 0..START_RETRIES) {
+      if (attempt > 0) delay(START_RETRY_DELAY)
+      val response = try {
+        api.startSignIn()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        failure = SignInState.Failed("Signing in couldn't reach the server.", e)
+        continue
+      }
+      if (response.success) {
+        start = response
+        break
+      }
+      if (response.status == 503 && errorCode(response.response) == ErrorCode.sign_in_unavailable) return@flow emit(SignInState.Unavailable)
+      failure = SignInState.Failed("The server answered the sign-in with HTTP ${response.status}.")
+      // Only a busy GitHub or server is worth another try.
+      if (response.status < 500 && response.status != 429) break
     }
-    if (start.status == 503) return@flow emit(SignInState.Unavailable)
-    if (!start.success) return@flow emit(SignInState.Failed("The server answered the sign-in with HTTP ${start.status}."))
+    if (start == null) return@flow emit(failure ?: SignInState.Failed("Signing in didn't start."))
     val signIn = try {
       start.body()
     } catch (e: CancellationException) {
@@ -124,6 +140,9 @@ public class SignInClient(
   }
 
   private companion object {
+    const val START_RETRIES = 2
+    val START_RETRY_DELAY = 3.seconds
+
     val JSON = Json {
       ignoreUnknownKeys = true
       coerceInputValues = true

@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { DeviceCode, DevicePoll, GitHubOAuth, RepositoryAccess, UserTokens } from "../../src/auth/github-oauth";
+import { GitHubUnavailableError, type DeviceCode, type DevicePoll, type GitHubOAuth, type RepositoryAccess, type UserTokens } from "../../src/auth/github-oauth";
 import { createTestApp, NOW, seedBuild } from "./support";
 
 // Sign-in for Private products (docs/design.md#sign-in, ADR 0020), against a fake GitHub.
@@ -283,6 +283,17 @@ describe("signing an app in with the device flow", () => {
     const { app, github } = await setUp();
     github.state.deviceFlowEnabled = false;
     expect((await app.request("/api/v1/sign-in", { method: "POST" }, env)).status).toBe(503);
+  });
+
+  it("answers a retryable 503 while GitHub keeps refusing", async () => {
+    const { app, github } = await setUp();
+    github.oauth.startDeviceFlow = async () => {
+      throw new GitHubUnavailableError("GitHub's /login/device/code answered 429.");
+    };
+    const response = await app.request("/api/v1/sign-in", { method: "POST" }, env);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
+    expect(((await response.json()) as { code: string }).code).toBe("github_unavailable");
   });
 
   it("keeps an app session's token out of D1", async () => {

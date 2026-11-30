@@ -138,6 +138,11 @@ records how the platforms around Drop behave. Facts marked *unverified* were not
   `interval`; the others are `access_denied`, `expired_token` and `device_flow_disabled`. The App's
   *Enable Device Flow* checkbox isn't among the manifest's parameters, so setup can only check it
   (*unverified* that no manifest key sets it).
+- From a Worker, `github.com/login/device/code` answers `429` to about one request in eight (seen
+  on a live deployment, November 2026), with no sign it counts the App's own requests: GitHub's
+  OAuth endpoints limit by IP, and Workers share Cloudflare's. Drop retries a 429 or 5xx from
+  them twice (0.4 s, then 1.2 s), then answers `503 github_unavailable`, and the SDK starts again
+  twice more, 3 s apart.
 - With *Expire user authorization tokens* on (the default), user tokens last 8 hours
   (`expires_in`) and come with a refresh token for 6 months (`refresh_token_expires_in`); refreshing
   (`grant_type=refresh_token`, with the client secret) returns a new pair and retires the old.

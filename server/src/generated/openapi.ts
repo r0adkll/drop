@@ -112,7 +112,7 @@ export interface paths {
         put?: never;
         /**
          * Starts signing an app in with GitHub's device flow, which Drop runs on its behalf.
-         * @description For a Private product (ADR 0014, ADR 0020). The app shows `userCode` and sends the Tester to `verificationUri`, then polls with `signInId` no more often than `interval` seconds. `503 sign_in_unavailable` when the deployment hasn't set up sign-in, or its GitHub App's device flow is off.
+         * @description For a Private product (ADR 0014, ADR 0020). The app shows `userCode` and sends the Tester to `verificationUri`, then polls with `signInId` no more often than `interval` seconds. `503 sign_in_unavailable` when the deployment hasn't set up sign-in, or its GitHub App's device flow is off. `503 github_unavailable`, with `Retry-After`, when GitHub keeps refusing for now: try again.
          */
         post: operations["startSignIn"];
         delete?: never;
@@ -429,7 +429,7 @@ export interface components {
          * @description A stable, machine-readable reason. New codes may be added; clients treat an unknown code as a generic failure.
          * @enum {string}
          */
-        ErrorCode: "not_found" | "internal" | "invalid_request" | "token_missing" | "token_invalid" | "owner_not_listed" | "app_not_installed" | "repository_not_selected" | "webhook_signature_invalid" | "event_not_allowed" | "product_bound_to_other_repository" | "channel_invalid" | "channel_ref_mismatch" | "channel_ended" | "default_branch_ref_invalid" | "build_exists_for_run" | "build_removed" | "build_not_found" | "build_run_mismatch" | "file_missing" | "file_size_mismatch" | "file_checksum_mismatch" | "product_not_found" | "sign_in_required" | "no_access" | "sign_in_unavailable";
+        ErrorCode: "not_found" | "internal" | "invalid_request" | "token_missing" | "token_invalid" | "owner_not_listed" | "app_not_installed" | "repository_not_selected" | "webhook_signature_invalid" | "event_not_allowed" | "product_bound_to_other_repository" | "channel_invalid" | "channel_ref_mismatch" | "channel_ended" | "default_branch_ref_invalid" | "build_exists_for_run" | "build_removed" | "build_not_found" | "build_run_mismatch" | "file_missing" | "file_size_mismatch" | "file_checksum_mismatch" | "product_not_found" | "sign_in_required" | "no_access" | "sign_in_unavailable" | "github_unavailable";
         SignIn: {
             /** @description The secret the app polls with. Keep it to this sign-in. */
             signInId: string;

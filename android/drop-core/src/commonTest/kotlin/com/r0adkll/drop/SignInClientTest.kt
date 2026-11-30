@@ -85,6 +85,25 @@ class SignInClientTest {
   }
 
   @Test
+  fun startsAgainWhileGitHubIsBusy() = runTest {
+    val starts = ArrayDeque(
+      listOf(
+        HttpStatusCode.ServiceUnavailable to """{"code":"github_unavailable","message":"x"}""",
+        HttpStatusCode.Created to started,
+      ),
+    )
+    val client = client { request ->
+      if (request.url.encodedPath == "/api/v1/sign-in") starts.removeFirst() else HttpStatusCode.OK to """{"status":"denied"}"""
+    }
+    val states = client.signIn { _, _ -> }.toList()
+    assertEquals(SignInState.EnterCode("WDJB-MJHT", "https://github.com/login/device", Instant.parse("2026-11-30T12:15:00Z")), states[1])
+
+    val busy = client { HttpStatusCode.ServiceUnavailable to """{"code":"github_unavailable","message":"x"}""" }
+    val last = busy.signIn { _, _ -> }.toList().last()
+    assertEquals("The server answered the sign-in with HTTP 503.", (last as SignInState.Failed).message)
+  }
+
+  @Test
   fun signsOutWithTheSession() = runTest {
     var request: HttpRequestData? = null
     client { request = it; HttpStatusCode.NoContent to "" }.signOut("session-1")

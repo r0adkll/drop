@@ -62,17 +62,39 @@ export interface GitHubOAuthOptions {
   clientSecret: string | undefined;
   now: () => number;
   fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/**
+ * GitHub's OAuth endpoints kept refusing (429 or 5xx) after retries. They limit by IP, and a Worker
+ * shares Cloudflare's, so this comes and goes (docs/implementation-notes.md).
+ */
+export class GitHubUnavailableError extends Error {}
+
+/** Pauses before each retry of a refused OAuth request. */
+const RETRY_DELAYS_MS = [400, 1200];
 
 export function createGitHubOAuth(options: GitHubOAuthOptions): GitHubOAuth {
   const fetchFn = options.fetch ?? fetch;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  /** POSTs a form to github.com, retrying while it answers 429 or 5xx. */
+  async function postForm(path: string, params: Record<string, string>): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetchFn(`${GITHUB}${path}`, {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded", "user-agent": USER_AGENT },
+        body: new URLSearchParams({ client_id: options.clientId, ...params }),
+      });
+      if (response.status !== 429 && response.status < 500) return response;
+      const delay = RETRY_DELAYS_MS[attempt];
+      if (delay === undefined) throw new GitHubUnavailableError(`GitHub's ${path} answered ${response.status}.`);
+      await sleep(delay);
+    }
+  }
 
   async function tokenRequest(params: Record<string, string>): Promise<Record<string, unknown>> {
-    const response = await fetchFn(`${GITHUB}/login/oauth/access_token`, {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded", "user-agent": USER_AGENT },
-      body: new URLSearchParams({ client_id: options.clientId, ...params }),
-    });
+    const response = await postForm("/login/oauth/access_token", params);
     if (!response.ok) throw new Error(`GitHub's token endpoint answered ${response.status}.`);
     return (await response.json()) as Record<string, unknown>;
   }
@@ -116,11 +138,7 @@ export function createGitHubOAuth(options: GitHubOAuthOptions): GitHubOAuth {
     },
 
     async startDeviceFlow() {
-      const response = await fetchFn(`${GITHUB}/login/device/code`, {
-        method: "POST",
-        headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded", "user-agent": USER_AGENT },
-        body: new URLSearchParams({ client_id: options.clientId }),
-      });
+      const response = await postForm("/login/device/code", {});
       const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (body.error === "device_flow_disabled") return undefined;
       if (!response.ok || typeof body.device_code !== "string" || typeof body.user_code !== "string") {

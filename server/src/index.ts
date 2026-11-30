@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono";
 import { installationAllowedRepositories, type AllowedRepositories, type AllowList } from "./allowed-repositories";
-import { createGitHubOAuth, type GitHubOAuth } from "./auth/github-oauth";
+import { createGitHubOAuth, GitHubUnavailableError, type GitHubOAuth } from "./auth/github-oauth";
 import { randomToken } from "./auth/keys";
 import { createSession, deleteExpiredSessions, pollDeviceSignIn, startDeviceSignIn, WEB_SESSION_MS, type SessionKind } from "./auth/sessions";
 import {
@@ -384,6 +384,10 @@ export function createApp(deps: Dependencies) {
 
   app.onError((err, c) => {
     if (err instanceof ApiError) return c.json<ErrorBody>(err.body, err.status);
+    if (err instanceof GitHubUnavailableError) {
+      console.error(err.message);
+      return c.json<ErrorBody>({ code: "github_unavailable", message: "GitHub is busy; try again in a moment." }, 503, { "retry-after": "5" });
+    }
     console.error(err);
     return c.json<ErrorBody>({ code: "internal", message: "Internal error" }, 500);
   });
