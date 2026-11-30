@@ -35,6 +35,9 @@ kotlin {
     namespace = "com.r0adkll.drop.core"
     compileSdk = 37
     minSdk = 26
+    // AGP would require apps to compile against 37 too; the SDK needs only 35, as Godot's build
+    // template does (docs/implementation-notes.md#godot).
+    aarMetadata { minCompileSdk = 35 }
     withHostTest {}
   }
 

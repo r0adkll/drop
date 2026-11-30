@@ -3,17 +3,23 @@ agp = "9.4.1"
 kotlin = "2.4.21"
 coroutines = "1.11.0"
 serialization = "1.11.0"
-ktor = "3.6.0"
+# Ktor 3.6 brings OkHttp 5.5, which needs compileSdk 37; see the AndroidX floors below.
+ktor = "3.5.3"
 openapi-generator = "7.25.0"
 maven-publish = "0.37.0"
 plugin-publish = "2.2.1"
-androidx-activity = "1.13.0"
-androidx-compose = "1.12.1"
+# The SDK's AndroidX floors stay within Godot's Android build template (AGP 8.6, compileSdk 35 on
+# Godot 4.5 and 4.6), so the Godot plugin can use drop-ui (docs/implementation-notes.md#godot).
+# Apps on newer AndroidX resolve their own, newer versions.
+androidx-activity = "1.10.1"
+androidx-compose = "1.11.4"
 material3 = "1.4.0"
 junit = "4.13.2"
 turbine = "1.2.1"
 robolectric = "4.17"
 androidx-test-core = "1.7.0"
+# The Godot library the Godot plugin compiles against; Godot supplies it at run time.
+godot = "4.7.2.stable"
 
 [libraries]
 android-gradle-api = { module = "com.android.tools.build:gradle-api", version.ref = "agp" }
@@ -32,6 +38,7 @@ androidx-compose-material3 = { module = "androidx.compose.material3:material3", 
 junit = { module = "junit:junit", version.ref = "junit" }
 turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+godot = { module = "org.godotengine:godot", version.ref = "godot" }
 androidx-test-core = { module = "androidx.test:core", version.ref = "androidx-test-core" }
 
 [plugins]

@@ -12,6 +12,9 @@ android {
   compileSdk = 37
   defaultConfig {
     minSdk = 26
+    // AGP would require apps to compile against 37 too; the SDK needs only 35, as Godot's build
+    // template does (docs/implementation-notes.md#godot).
+    aarMetadata { minCompileSdk = 35 }
   }
   buildFeatures {
     compose = true

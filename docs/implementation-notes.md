@@ -271,3 +271,37 @@ records how the platforms around Drop behave. Facts marked *unverified* were not
   `GITHUB_EVENT_PATH` (`repository.default_branch`), compared with `GITHUB_REF_NAME`.
 - Commit-count version codes need `actions/checkout` with `fetch-depth: 0`. On `pull_request`
   events Actions checks out the merge commit, so the count is at least the base branch's.
+
+## Godot
+
+- A Godot 4 ("v2") Android plugin is an AAR whose manifest names its `GodotPlugin` class in
+  `<meta-data android:name="org.godotengine.plugin.v2.<Name>">`. An `EditorExportPlugin` adds it with
+  `_get_android_dependencies` (Maven coordinates) or `_get_android_libraries` (local AARs), plus
+  `_get_android_dependencies_maven_repos` and `_get_android_manifest_application_element_contents`.
+  Dependencies reach the APK only with the preset's *Use Gradle Build* on. Per-preset settings come
+  from `_get_export_options` and are read with `get_option`, which also reads Godot's own options
+  (`gradle_build/use_gradle_build`, `gradle_build/min_sdk`, empty for the default of 24).
+- Godot calls a plugin's `@UsedByGodot` methods on its render thread. `emitSignal` is safe from any
+  thread (it queues onto the render thread). Signal and method types are Java's boxed primitives,
+  `String` and `org.godotengine.godot.Dictionary` (a `HashMap<String, Object>`). A null value can't
+  cross, so Drop leaves the key out. GDScript reaches the plugin with
+  `Engine.get_singleton("<Name>")` and its signals with `connect("<signal>", …)`. The singleton's name
+  can't also be an autoload's, so the plugin is `DropAndroid` and the autoload `Drop`.
+- Godot 4.7's `GodotActivity` is a `FragmentActivity`, so `showDropUpdateSheet` can host the Compose
+  sheet over the game in `android.R.id.content`.
+- Godot's Android build template (`android_source.zip`, installed into the project's `android/build`)
+  uses AGP 8.6.1 on Godot 4.5 to 4.7 and compiles against API 35 (4.5, 4.6) or 36 (4.7). Its
+  `checkAarMetadata` refuses any AAR whose `minCompileSdk` or `minAndroidGradlePluginVersion` is
+  higher. AGP 9 writes a library's own `compileSdk` as its `minCompileSdk` unless
+  `aarMetadata { minCompileSdk }` says otherwise, so every SDK module sets 35. Compose UI 1.12 needs
+  API 37 and AGP 9.1, and Activity 1.11 needs API 36 and AGP 8.9.1, so the SDK depends on Compose UI
+  1.11, Activity 1.10 and Material3 1.4 (API 35, AGP 8.6). The app module of the template compiles
+  only Java, so the SDK's newer Kotlin standard library doesn't trouble it.
+- Exporting headless: `godot --headless --path <project> --install-android-build-template
+  --export-debug <preset> <apk>`. The editor settings need `export/android/java_sdk_path` (JDK 17)
+  and `export/android/android_sdk_path`; Godot doesn't fall back to `JAVA_HOME`. Export templates
+  live under `export_templates/<version>.stable` (`4.7.2.stable` for 4.7.2). A preset's debug
+  keystore can come from `GODOT_ANDROID_KEYSTORE_DEBUG_PATH`, `_USER` and `_PASSWORD`.
+- A GDScript test is a script that `extends SceneTree` and calls `quit(code)` from `_init`, run with
+  `--headless --script`. If a script it loads fails to compile, Godot prints the error but doesn't
+  quit, so CI runs it under a timeout.

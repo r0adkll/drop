@@ -1,10 +1,17 @@
 # Changelog
 
-Drop's SDK, Gradle plugin, upload Action and deploy Action share one version and are released
-together (docs/design.md#releases). Each change adds a line under Unreleased; `scripts/release`
-turns that section into the release, and its text becomes the GitHub Release's notes.
+Drop's SDK, Gradle plugin, Godot addon, upload Action and deploy Action share one version and are
+released together (docs/design.md#releases). Each change adds a line under Unreleased;
+`scripts/release` turns that section into the release, and its text becomes the GitHub Release's
+notes.
 
 ## [Unreleased]
+
+### Changed
+
+- SDK: works with apps built with AGP 8.6 and compileSdk 35 or later. It now depends on Compose UI
+  1.11, Activity 1.10 and Ktor 3.5 at minimum, and its AARs no longer require compileSdk 37. Apps on
+  newer versions keep their own.
 
 ## [0.6.0] - 2026-10-25
 
