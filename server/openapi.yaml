@@ -125,11 +125,16 @@ paths:
             when absent.
           schema:
             $ref: "#/components/schemas/FormFactor"
+      security:
+        - dropSession: []
+        - {}
       responses:
         "200":
           description: >
-            The answer. `404 product_not_found` when the deployment has no such Product, and `403
-            sign_in_required` for a Private product, which milestone 1 doesn't serve.
+            The answer. `404 product_not_found` when the deployment has no such Product. For a
+            Private product, `403 sign_in_required` without a live app session and `403 no_access`
+            when the session's GitHub account can't read its repository; neither reveals anything
+            else. A Private product's `downloadUrl` is signed and works for an hour.
           content:
             application/json:
               schema:
@@ -189,15 +194,71 @@ paths:
           description: The installed Build's Form factor, `mobile` when absent (ADR 0017).
           schema:
             $ref: "#/components/schemas/FormFactor"
+      security:
+        - dropSession: []
+        - {}
       responses:
         "200":
           description: >
             The answer. `404 build_not_found` when there is no such Build of the installed Product
-            and Form factor, and `403 sign_in_required` for a Private product.
+            and Form factor, and `403 sign_in_required` or `403 no_access` for a Private product, as
+            for the Update check.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/BuildCheck"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sign-in:
+    post:
+      operationId: startSignIn
+      summary: Starts signing an app in with GitHub's device flow, which Drop runs on its behalf.
+      description: >
+        For a Private product (ADR 0014, ADR 0020). The app shows `userCode` and sends the Tester to
+        `verificationUri`, then polls with `signInId` no more often than `interval` seconds. `503
+        sign_in_unavailable` when the deployment hasn't set up sign-in, or its GitHub App's device
+        flow is off.
+      responses:
+        "201":
+          description: A sign-in in progress.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignIn"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/sign-in/poll:
+    post:
+      operationId: pollSignIn
+      summary: Asks whether the Tester has approved a sign-in on GitHub.
+      description: >
+        Answers `pending` until they have, then `signed_in` once with the app session's token, or
+        `denied` or `expired`. A poll sooner than the interval answers `pending` without asking
+        GitHub. An unknown or finished sign-in answers `expired`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignInPoll"
+      responses:
+        "200":
+          description: Where the sign-in is.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInPollResult"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/session:
+    delete:
+      operationId: signOut
+      summary: Signs an app out, deleting its session and the GitHub tokens Drop kept for it.
+      security:
+        - dropSession: []
+      responses:
+        "204":
+          description: Signed out, or there was no such session.
         default:
           $ref: "#/components/responses/Error"
   /:
@@ -205,7 +266,7 @@ paths:
       operationId: getIndexPage
       summary: The index of Products.
       description: >
-        Server-rendered HTML (docs/design.md#site-pages): a card per Public product with its default Channel's newest Build. Off when the deployment config sets pages.index to false.
+        Server-rendered HTML (docs/design.md#site-pages): a card per Product the visitor may see, Public ones and the Private ones a signed-in Tester can read, with its default Channel's newest Build. Off when the deployment config sets pages.index to false.
       responses:
         "200":
           description: The page.
@@ -214,7 +275,7 @@ paths:
               schema:
                 type: string
         "403":
-          description: The Product is Private.
+          description: The Product is Private and the visitor may not see it (not signed in, or their account can't read its repository).
           content:
             text/html:
               schema:
@@ -245,7 +306,7 @@ paths:
               schema:
                 type: string
         "403":
-          description: The Product is Private.
+          description: The Product is Private and the visitor may not see it (not signed in, or their account can't read its repository).
           content:
             text/html:
               schema:
@@ -282,7 +343,7 @@ paths:
               schema:
                 type: string
         "403":
-          description: The Product is Private.
+          description: The Product is Private and the visitor may not see it (not signed in, or their account can't read its repository).
           content:
             text/html:
               schema:
@@ -299,9 +360,10 @@ paths:
       summary: The Build page.
       description: >
         Server-rendered HTML (docs/design.md#build-pages): the Build with its QR code and install
-        button, or its expired state. A Build of a Private product gets a sign-in placeholder (403)
-        until milestone 2, and an unknown ID a not-found page (404). Served with a Content Security
-        Policy that allows nothing beyond the page itself.
+        button, or its expired state. A Build of a Private product asks a visitor who isn't signed
+        in to sign in, and tells a signed-in Tester whose GitHub account can't read its repository
+        so (both 403, revealing nothing about it); an unknown ID gets a not-found page (404). Served
+        with a Content Security Policy that allows nothing beyond the page itself.
       parameters:
         - name: buildId
           in: path
@@ -317,6 +379,15 @@ paths:
           schema:
             type: string
             enum: [failed]
+        - name: retry
+          in: query
+          required: false
+          description: >
+            `1` from Try again: asks GitHub about the signed-in Tester's access at once, rather than
+            using the answer Drop keeps for 10 minutes.
+          schema:
+            type: string
+            enum: ["1"]
       responses:
         "200":
           description: The Build page, available or expired.
@@ -325,7 +396,7 @@ paths:
               schema:
                 type: string
         "403":
-          description: The Build belongs to a Private product.
+          description: The Build belongs to a Private product the visitor may not see.
           content:
             text/html:
               schema:
@@ -343,13 +414,27 @@ paths:
       description: >
         Streams the APK as an attachment. Supports a single byte range with If-Range, so interrupted
         downloads resume; a range against a file that has since been replaced gets the whole file.
-        Unavailable for expired Builds and Private products.
+        Unavailable for expired Builds. A Private product's needs a signature from its Build page
+        or Update (`expires` and `sig`, valid an hour), or a web session that can read its
+        repository; without one it answers 404 like an unknown Build.
       parameters:
         - name: buildId
           in: path
           required: true
           schema:
             $ref: "#/components/schemas/BuildId"
+        - name: expires
+          in: query
+          required: false
+          description: When a signed URL stops working, in seconds since the epoch.
+          schema:
+            type: integer
+        - name: sig
+          in: query
+          required: false
+          description: The URL's signature.
+          schema:
+            type: string
         - name: Range
           in: header
           required: false
@@ -382,6 +467,69 @@ paths:
           description: The range lies outside the APK.
         default:
           $ref: "#/components/responses/Error"
+  /auth/sign-in:
+    get:
+      operationId: signInWithGitHub
+      summary: Starts a web sign-in with the deployment's GitHub App.
+      description: >
+        Redirects to GitHub's authorisation page, which returns to `/auth/callback` (docs/design.md#sign-in).
+        Without sign-in set up, an HTML page says so.
+      parameters:
+        - name: return
+          in: query
+          required: false
+          description: The path on this deployment to come back to, such as `/b/k7Qm2xPa`.
+          schema:
+            type: string
+      responses:
+        "302":
+          description: To GitHub.
+        "503":
+          description: The deployment hasn't set up sign-in.
+          content:
+            text/html:
+              schema:
+                type: string
+  /auth/callback:
+    get:
+      operationId: gitHubSignInCallback
+      summary: Where GitHub returns a web sign-in; sets the session cookie and returns to the page it began on.
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Back to the page the sign-in began on.
+        "400":
+          description: The sign-in didn't come from this browser, or GitHub refused it.
+          content:
+            text/html:
+              schema:
+                type: string
+  /auth/sign-out:
+    post:
+      operationId: signOutOfWeb
+      summary: Ends the browser's session and returns to the page it was on.
+      requestBody:
+        required: false
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                return:
+                  type: string
+      responses:
+        "303":
+          description: Back to the page, signed out.
   /b/{buildId}/qr.svg:
     get:
       operationId: getBuildQrCode
@@ -510,6 +658,11 @@ components:
       bearerFormat: JWT
       description: >
         A GitHub Actions OIDC token whose audience is the deployment's URL.
+    dropSession:
+      type: http
+      scheme: bearer
+      description: >
+        An app session's token from `pollSignIn`, for a Private product's Builds.
   responses:
     Error:
       description: The request failed.
@@ -566,6 +719,55 @@ components:
         - file_checksum_mismatch
         - product_not_found
         - sign_in_required
+        - no_access
+        - sign_in_unavailable
+    SignIn:
+      type: object
+      additionalProperties: false
+      required: [signInId, userCode, verificationUri, expiresAt, interval]
+      properties:
+        signInId:
+          description: The secret the app polls with. Keep it to this sign-in.
+          type: string
+        userCode:
+          description: The code the Tester enters on GitHub, such as `WDJB-MJHT`.
+          type: string
+        verificationUri:
+          description: Where they enter it, normally https://github.com/login/device.
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+        interval:
+          description: Seconds to wait between polls.
+          type: integer
+          minimum: 1
+    SignInPoll:
+      type: object
+      additionalProperties: false
+      required: [signInId]
+      properties:
+        signInId:
+          type: string
+    SignInPollResult:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [pending, signed_in, denied, expired]
+        interval:
+          description: With `pending`, the seconds to wait before the next poll.
+          type: integer
+          minimum: 1
+        token:
+          description: With `signed_in`, the app session's token, sent as a bearer token from now on.
+          type: string
+        login:
+          description: With `signed_in`, the Tester's GitHub login.
+          type: string
     WebhookResult:
       type: object
       additionalProperties: false

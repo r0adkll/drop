@@ -1,6 +1,6 @@
 // The Update check (docs/design.md#update-check): what an installed Build should be offered.
 
-import { isPublicProduct } from "./build-page/model";
+import type { ProductAccess, Viewer } from "./auth/viewer";
 import { config } from "./config";
 import { ApiError } from "./errors";
 import { describeChange } from "./headline";
@@ -78,15 +78,31 @@ interface BuildRow {
 const BUILD_COLUMNS = `b.id, b.application_id, c.name AS channel, c.pull_request, b.label, b.version_name, b.version_code,
   b.uploaded_at, b.commit_sha, b.commit_message, b.pull_request_title, b.release_notes, b.signer_sha256, b.file_size, b.file_sha256`;
 
-const SIGN_IN_REQUIRED = () => new ApiError(403, "sign_in_required", "This Product's Builds need sign-in, which this server doesn't offer yet.");
+/**
+ * Refuses a Private product's Builds to an app that isn't signed in, or whose Tester can't read the
+ * repository (docs/design.md#sign-in). Both reveal nothing else about the Product.
+ */
+function requireAccess(access: ProductAccess): void {
+  if (access === "sign_in") throw new ApiError(403, "sign_in_required", "This Product's Builds need sign-in.");
+  if (access === "no_access") throw new ApiError(403, "no_access", "The signed-in GitHub account can't read this Product's repository.");
+}
 
-export async function checkForUpdate(db: D1Database, installed: InstalledBuild, now: number): Promise<UpdateCheck> {
+/** Where an app downloads a Build: signed for an hour for a Private product. */
+type DownloadUrl = (buildId: string) => Promise<string>;
+
+function downloadUrls(viewer: Viewer, access: ProductAccess): DownloadUrl {
+  return async (buildId) => `${config.url}${await viewer.downloadPath(buildId, access === "public")}`;
+}
+
+export async function checkForUpdate(db: D1Database, installed: InstalledBuild, now: number, viewer: Viewer): Promise<UpdateCheck> {
   const product = await db
-    .prepare("SELECT repository_visibility FROM products WHERE application_id = ?")
+    .prepare("SELECT repository_id, repository_visibility FROM products WHERE application_id = ?")
     .bind(installed.applicationId)
-    .first<{ repository_visibility: string }>();
+    .first<{ repository_id: number; repository_visibility: string }>();
   if (!product) throw new ApiError(404, "product_not_found", `There is no Product ${installed.applicationId}.`);
-  if (!isPublicProduct(installed.applicationId, product.repository_visibility)) throw SIGN_IN_REQUIRED();
+  const access = await viewer.access({ applicationId: installed.applicationId, repositoryId: product.repository_id, repositoryVisibility: product.repository_visibility });
+  requireAccess(access);
+  const downloadUrl = downloadUrls(viewer, access);
 
   const channel = await db
     .prepare("SELECT id, ended_at FROM channels WHERE application_id = ? AND name = ?")
@@ -105,7 +121,7 @@ export async function checkForUpdate(db: D1Database, installed: InstalledBuild, 
       )
       .bind(installed.applicationId, installed.formFactor, installed.signer)
       .first<BuildRow>();
-    return { status: "channel_ended", update: offered ? toUpdate(offered, installed, now) : null };
+    return { status: "channel_ended", update: offered ? toUpdate(offered, installed, now, await downloadUrl(offered.id)) : null };
   }
 
   // Newer: a higher run ID on this Channel (ADR 0009), or any Build without a Stamp (ADR 0013), of
@@ -120,8 +136,8 @@ export async function checkForUpdate(db: D1Database, installed: InstalledBuild, 
     .all<BuildRow>();
   if (newer.length === 0) return { status: "up_to_date" };
   const sameSigner = newer.find((build) => build.signer_sha256 === installed.signer);
-  if (sameSigner) return { status: "update", update: toUpdate(sameSigner, installed, now) };
-  return { status: "reinstall_required", update: toUpdate(newer[0]!, installed, now) };
+  if (sameSigner) return { status: "update", update: toUpdate(sameSigner, installed, now, await downloadUrl(sameSigner.id)) };
+  return { status: "reinstall_required", update: toUpdate(newer[0]!, installed, now, await downloadUrl(newer[0]!.id)) };
 }
 
 /**
@@ -129,18 +145,19 @@ export async function checkForUpdate(db: D1Database, installed: InstalledBuild, 
  * Channel the installed Build follows. Only a Build of the installed Product and Form factor is
  * answered, since any page can open the app's link with any ID.
  */
-export async function checkBuild(db: D1Database, buildId: string, installed: InstalledBuild, now: number): Promise<BuildCheck> {
+export async function checkBuild(db: D1Database, buildId: string, installed: InstalledBuild, now: number, viewer: Viewer): Promise<BuildCheck> {
   const build = await db
     .prepare(
-      `SELECT ${BUILD_COLUMNS}, b.form_factor, b.run_id, b.deleted_at, p.repository_visibility
+      `SELECT ${BUILD_COLUMNS}, b.form_factor, b.run_id, b.deleted_at, p.repository_id, p.repository_visibility
        FROM builds b JOIN channels c ON c.id = b.channel_id JOIN products p ON p.application_id = b.application_id WHERE b.id = ?`,
     )
     .bind(buildId)
-    .first<BuildRow & { form_factor: FormFactor; run_id: number; deleted_at: number | null; repository_visibility: string }>();
+    .first<BuildRow & { form_factor: FormFactor; run_id: number; deleted_at: number | null; repository_id: number; repository_visibility: string }>();
   if (!build || build.application_id !== installed.applicationId || build.form_factor !== installed.formFactor) {
     throw new ApiError(404, "build_not_found", `There is no Build ${buildId} of ${installed.applicationId}.`);
   }
-  if (!isPublicProduct(build.application_id, build.repository_visibility)) throw SIGN_IN_REQUIRED();
+  const access = await viewer.access({ applicationId: build.application_id, repositoryId: build.repository_id, repositoryVisibility: build.repository_visibility });
+  requireAccess(access);
 
   if (installed.runId === build.run_id) return { status: "installed" };
   if (build.deleted_at !== null) {
@@ -157,7 +174,7 @@ export async function checkBuild(db: D1Database, buildId: string, installed: Ins
       },
     };
   }
-  const update = toUpdate(build, installed, now);
+  const update = toUpdate(build, installed, now, await downloadUrls(viewer, access)(build.id));
   if (update.requiresReinstall) return { status: "reinstall_required", update };
   // Newer as the Update check judges it: a higher run ID on the installed Build's own Channel, or
   // any Build there for a Build with no Stamp.
@@ -169,7 +186,7 @@ function displayName(build: Pick<BuildRow, "application_id" | "label">): string 
   return config.products?.[build.application_id]?.displayName ?? build.label ?? build.application_id;
 }
 
-function toUpdate(build: BuildRow, installed: InstalledBuild, now: number): Update {
+function toUpdate(build: BuildRow, installed: InstalledBuild, now: number, downloadUrl: string): Update {
   const name = displayName(build);
   const { headline, whatsNew } = describeChange(build, name);
   const requiresReinstall =
@@ -188,7 +205,7 @@ function toUpdate(build: BuildRow, installed: InstalledBuild, now: number): Upda
     buildUrl: buildUrl(build.id),
     fileSize: build.file_size,
     fileSha256: build.file_sha256,
-    downloadUrl: `${buildUrl(build.id)}/download`,
+    downloadUrl,
     downloadUrlExpiresAt: new Date(now + DOWNLOAD_URL_TTL_MS).toISOString(),
     ...(requiresReinstall ? { requiresReinstall } : {}),
   };

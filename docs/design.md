@@ -11,7 +11,7 @@ Decisions too small for an ADR. Vocabulary is defined in [`CONTEXT.md`](../CONTE
 
 Deferred: a tester-side updater (Obtainium or a native Tester app), iOS, in-app feedback.
 
-Milestone 2's sign-in is described under [Sign-in](#sign-in); its screens are still to be designed.
+Milestone 2's sign-in is described under [Sign-in](#sign-in).
 
 Every user-facing surface (the Build page and its expired state, the pull request comment, the
 Update sheet, the Slack and Discord messages) goes through a design iteration and is agreed before
@@ -195,6 +195,31 @@ Milestone 2. Testers of a Private product sign in with GitHub through the deploy
 - **Messages.** Pull request and commit comments, which only readers of the repository can see,
   announce Private products' Builds as they do Public ones. A webhook announces them only when its
   config says `"includePrivate": true`.
+- **Routes.** `/auth/sign-in?return=<path>` sends the browser to GitHub with a random state, kept
+  with the return path in a short-lived `drop_sign_in` cookie; `/auth/callback` checks the state,
+  starts the session and returns to the path, which must be on this deployment. Cancelling on
+  GitHub returns signed out. Sign out is a form posting to `/auth/sign-out`, ignored when its
+  `Origin` is another site, so the pages' Content Security Policy allows forms to this origin.
+  Apps use `POST /api/v1/sign-in`, `POST /api/v1/sign-in/poll` and `DELETE /api/v1/session`.
+- **Caching.** A page seen by a signed-in Tester, and every 403, is sent `private, no-store`, since
+  it differs by account; signed-out pages keep their public minute.
+- Agreed from the [sign-in canvas](https://claude.ai/artifact/MidS8kJoxTameBr7TSrR94):
+  - Signed out, a Private product's page shows only Drop's header, a lock, *Sign in to see this
+    Build* (or app, or channel), one sentence, **Sign in with GitHub**, and a note that GitHub asks
+    once to authorise the deployment, which can only check the repositories it's installed on.
+    Without sign-in set up, the note says so in place of the button.
+  - Signed in without access: *Your account can't see this Build*, naming the account but not the
+    repository, with **Try again** (which asks GitHub again at once, skipping the 10 minutes) and
+    **Sign out**, and a hint that another GitHub account means signing out on github.com too.
+  - Signed in, Build, Product and Channel pages carry a strip above their header, *Signed in as
+    @login · Sign out*; the index shows the account, or **Sign in**, at the right of its header. A
+    Private product carries a dark **Private** chip.
+  - The Update sheet, when a check needs sign-in: *Sign in to get updates* with **Sign in with
+    GitHub**; then the code large with a copy button, three steps, **Open GitHub** (which copies the
+    code and opens GitHub's verification page) and a status line counting down the code's 15
+    minutes, carrying on to *Update available* once approved; *This account can't get updates*
+    with **Try again**, **Use another account** and **Close**; and *The code expired* with **Get a
+    new code**, which a cancel on GitHub also reaches.
 
 ## Build pages
 
@@ -235,14 +260,13 @@ Milestone 2. Testers of a Private product sign in with GitHub through the deploy
 - The phone layout applies below 720px wide, chosen by a media query rather than the user agent.
 - Install and Download APK fetch `/b/<id>/download`, which supports a single byte range with
   `If-Range`, so an interrupted download resumes unless a later attempt has replaced the file.
-  Expired Builds and Private products have no download.
+  Expired Builds have no download, and a Private product's is signed ([Sign-in](#sign-in)).
 - Times are rendered in UTC and rewritten in the Tester's time zone by the page's script.
 - An expired page shows when the Build was deleted and why. When there is nothing to offer instead
   (no Build on the Channel, or the Product has no default Channel), it says so in a sentence.
-- Milestone 1 serves Public products only: a Build of a Private product gets a page saying it needs
-  sign-in, which reveals nothing about the Build, and an unknown ID gets a not-found page. Both are
-  a heading and one sentence in the Build page's style, agreed as written; the sign-in page gets its
-  own design with milestone 2.
+- A Private product's Build page asks a visitor who isn't signed in to sign in, and tells a Tester
+  whose account can't read its repository so ([Sign-in](#sign-in)). An unknown ID gets a not-found
+  page: a heading and one sentence in the Build page's style, agreed as written.
 
 ## Site pages
 
@@ -265,16 +289,17 @@ engines not to index them.
   **Install** button on a phone.
 - **An ended Channel without Builds** keeps its page: it says the pull request was merged or closed
   and its Builds deleted, and offers the default Channel's newest Build, like an expired Build page.
-- Only Public products are listed. A Private product's pages answer 403 with nothing about it,
-  until milestone 2's sign-in. `"pages": { "index": false }` in the deployment config turns off the
-  index and Product pages; Channel and Build pages stay reachable by link.
+- Public products are listed to everyone, and Private products to signed-in Testers who can read
+  them ([Sign-in](#sign-in)); to anyone else a Private product's pages answer 403 with nothing about
+  it. `"pages": { "index": false }` in the deployment config turns off the index and Product pages;
+  Channel and Build pages stay reachable by link.
 
 ## Update check
 
 `GET /api/v1/update` (defined in `server/openapi.yaml`) takes what the installed Build is: its
 application ID, Channel, the run ID from its Stamp (left out without one), its Signer, its version
-code and its Form factor, all read on the device. It needs no sign-in in milestone 1 and is never
-cached.
+code and its Form factor, all read on the device, plus an app session's bearer token for a Private
+product ([Sign-in](#sign-in)). It is never cached.
 
 - Only Builds of the installed Build's Form factor are considered, for every answer below.
 - Newer means a higher run ID on the same Channel ([ADR 0009](adr/0009-order-builds-by-run-id.md)),
@@ -287,14 +312,14 @@ cached.
   Channel's newest Build whatever its run ID: the installed Signer's newest, else the newest,
   flagged for a reinstall, or none).
 - An Update describes what the Build page shows (name, version, headline, What's new, commit, pull
-  request, size, SHA-256) plus its download URL and when that URL expires. For now the URL is the Build's
-  `/download` route with an expiry an hour out; milestone 2 can swap in signed URLs without
-  changing the contract. The SDK checks again once it has expired.
+  request, size, SHA-256) plus its download URL and when that URL expires, an hour out: the Build's
+  `/download` route, signed for a Private product. The SDK checks again once it has expired.
 - An Update whose version code is lower than the installed one is still offered, flagged
   `requiresReinstall: "version_code"`, because Android refuses the downgrade; a differently signed
   one is flagged `"signer"`. Either way the Tester must uninstall first.
-- An unknown application ID answers `404 product_not_found`; a Private product answers `403
-  sign_in_required` and reveals nothing else, as its Build page does.
+- An unknown application ID answers `404 product_not_found`. A Private product answers `403
+  sign_in_required` without a live app session and `403 no_access` when its Tester can't read the
+  repository, and reveals nothing else, as its Build page does.
 
 ## Open in App
 
@@ -429,7 +454,8 @@ Agreed from the mockups on the [notifications canvas](https://claude.ai/artifact
   opts in to pull request Builds, which the pull request comment already announces.
 - Each Build is announced once, on its first confirmation; a later attempt of its run posts
   nothing. A failed delivery (network, 429 or 5xx) is retried twice, then logged; webhooks never
-  hold up or fail the upload. Builds of Private products are not announced.
+  hold up or fail the upload. Builds of Private products are announced only by webhooks with
+  `"includePrivate": true` ([Sign-in](#sign-in)).
 
 ## Releases
 
@@ -509,15 +535,21 @@ together. A Deployment runs the release its deploy workflow pins
      client secret go to `.dev.vars`. `--recreate-app` makes a new one (the old one is deleted on
      GitHub by hand); `--skip-app` leaves it for later. A manifest can't carry a logo, so a new App
      leaves one step for the end: uploading `docs/assets/drop-app-logo.png` on the App's settings
-     page.
-  6. *First deploy:* a deploy fails while a required secret is missing from the Worker, so the first
+     page. The manifest's callback URL is `<url>/auth/callback`, for signing Testers in.
+  6. *Sign-in:* generates `SESSION_ENCRYPTION_KEY` into `.dev.vars` once
+     ([Sign-in](#sign-in)). It starts a device flow with the App's client ID to see whether *Enable
+     Device Flow* is ticked, which a manifest can't set, and leaves ticking it for the end when it
+     isn't. An App created before sign-in also has no callback URL, so the run that first generates
+     the key leaves adding it for the end. Without the key or the App's client secret, Private
+     products stay closed and their pages say sign-in isn't set up.
+  7. *First deploy:* a deploy fails while a required secret is missing from the Worker, so the first
      one uploads `.dev.vars` with it (`wrangler deploy --secrets-file`). For a Worker that already
      exists, setup stores any secrets it just wrote with `wrangler secret bulk`.
-  7. *CI credentials:* asks for a Cloudflare API token, checks it with Cloudflare, and stores it as
+  8. *CI credentials:* asks for a Cloudflare API token, checks it with Cloudflare, and stores it as
      the Deployment repository's `CLOUDFLARE_API_TOKEN` secret, with the account ID as its
      `CLOUDFLARE_ACCOUNT_ID` variable, through `gh`. Without a GitHub remote or `gh`, it prints the
      steps instead.
-  8. *Finish:* prints the App's install link and anything left to do.
+  9. *Finish:* prints the App's install link and anything left to do.
 
   Secrets are read with echo off and passed on stdin, never in arguments or output.
 - **Day to day.** Every push to the Deployment repository's `main` deploys. `./drop deploy` deploys

@@ -15,7 +15,12 @@ export default defineConfig(async () => {
             cloudflareTest({
               wrangler: { configPath: "./wrangler.jsonc" },
               miniflare: {
-                bindings: { TEST_MIGRATIONS: migrations, WEBHOOK_TEST_SLACK: "https://hooks.example.com/test-slack" },
+                bindings: {
+                  TEST_MIGRATIONS: migrations,
+                  WEBHOOK_TEST_SLACK: "https://hooks.example.com/test-slack",
+                  // Sign-in's optional secret; it stays off in tests that give the app no OAuth.
+                  SESSION_ENCRYPTION_KEY: "test-session-encryption-key",
+                },
               },
             }),
           ],

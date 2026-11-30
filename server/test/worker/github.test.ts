@@ -240,6 +240,7 @@ async function baseDependencies(): Promise<Dependencies> {
       throw new Error("unused");
     },
     github: () => undefined,
+    oauth: () => undefined,
     now: () => NOW,
   };
 }

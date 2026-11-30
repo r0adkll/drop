@@ -16,6 +16,8 @@ export interface AppManifest {
   url: string;
   hook_attributes: { url: string; active: boolean };
   redirect_url: string;
+  /** Where GitHub returns Testers who sign in on the web (docs/design.md#sign-in). */
+  callback_urls: string[];
   public: boolean;
   default_permissions: Record<string, "read" | "write">;
   default_events: string[];
@@ -41,6 +43,7 @@ export function appManifest(options: { deploymentUrl: string; redirectUrl: strin
     url,
     hook_attributes: { url: `${url}/api/v1/github/webhook`, active: true },
     redirect_url: options.redirectUrl,
+    callback_urls: [`${url}/auth/callback`],
     public: options.isPublic,
     // Exactly what ADR 0010 grants: Metadata and Contents read, Pull requests read and write.
     default_permissions: { metadata: "read", contents: "read", pull_requests: "write" },

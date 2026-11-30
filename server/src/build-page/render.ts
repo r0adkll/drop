@@ -18,6 +18,17 @@ export interface RenderedPage {
 export interface RenderContext {
   /** The deployment's URL, without a trailing slash. */
   baseUrl: string;
+  /** Who is looking, for the account strip and the sign-in pages (docs/design.md#sign-in). */
+  viewer?: PageViewer;
+}
+
+export interface PageViewer {
+  /** The signed-in Tester's GitHub login, or null. */
+  login: string | null;
+  /** Whether this deployment can sign Testers in. */
+  signInAvailable: boolean;
+  /** This page's path, which signing in and out come back to. */
+  path: string;
 }
 
 export interface BuildPageContext extends RenderContext {
@@ -29,8 +40,10 @@ export function renderBuildPage(model: BuildPageModel, ctx: BuildPageContext): R
   switch (model.kind) {
     case "not_found":
       return { status: 404, html: notFoundPage(ctx) };
-    case "private":
-      return { status: 403, html: privatePage(ctx) };
+    case "sign_in":
+      return { status: 403, html: signInPage("Build", ctx) };
+    case "no_access":
+      return { status: 403, html: noAccessPage("Build", ctx) };
     case "available":
       return { status: 200, html: availablePage(model.build, model.newer, model.kept, ctx) };
     case "expired":
@@ -43,11 +56,12 @@ export function renderBuildPage(model: BuildPageModel, ctx: BuildPageContext): R
 
 function availablePage(build: PageBuild, newer: LinkedBuild | null, kept: Kept, ctx: BuildPageContext): string {
   const url = pageUrl(ctx, build.id);
-  const download = `/b/${build.id}/download`;
+  const download = build.downloadPath;
   const { headline, commitLine, whatsNew } = headlineOf(build);
   const ended = build.channel.endedAt !== null;
   const wear = build.formFactor === "wear";
   const chips =
+    privateChip(build.isPrivate) +
     wearChip(build) +
     `<span class="chip">${esc(build.channel.name)}</span>` +
     (ended ? `<span class="chip">Ended</span>` : newer === null ? `<span class="chip new">Newest on ${esc(build.channel.name)}</span>` : "");
@@ -89,16 +103,17 @@ function availablePage(build: PageBuild, newer: LinkedBuild | null, kept: Kept, 
       : "";
 
   const installPanel = wear ? watchPanel(build, url, download) : qrPanel(url, download);
-  const install = `<a class="btn primary" href="${download}">${DOWNLOAD_ICON}Install · ${esc(formatSize(build.fileSize))}</a>`;
+  const install = `<a class="btn primary" href="${esc(download)}">${DOWNLOAD_ICON}Install · ${esc(formatSize(build.fileSize))}</a>`;
   const installBar = wear
     ? `<div class="install-bar phone-only"><div class="bar-btns"><button class="btn quiet" type="button" data-copy="bar-copy-field" hidden>Copy link for your computer</button>` +
-      `<a class="btn quiet" href="${download}">Download APK · ${esc(formatSize(build.fileSize))}</a></div>` +
+      `<a class="btn quiet" href="${esc(download)}">Download APK · ${esc(formatSize(build.fileSize))}</a></div>` +
       `<input class="copy-field" id="bar-copy-field" type="text" readonly value="${esc(url)}" aria-label="Build page link" hidden></div>`
     : openInApp
       ? `<div class="install-bar phone-only"><div class="bar-btns">${install}<a class="btn quiet" href="${esc(openInApp)}">${OPEN_ICON}Open in App</a></div></div>`
       : `<div class="install-bar phone-only">${install}</div>`;
 
   const body =
+    accountStrip(ctx) +
     `<header class="head"><div class="wrap">${banner}${appRow(build, chips)}` +
     `<div class="hero"><h1>${esc(headline)}</h1>${commitLine ?? ""}</div></div></header>` +
     `<main class="wrap body${wear ? " watch" : ""}"><section class="details" aria-labelledby="about">${openFailed}` +
@@ -129,7 +144,7 @@ function qrPanel(url: string, download: string): string {
     `<div class="qr">${qrSvg(url)}</div>` +
     `<ol class="steps"><li>Scan the code with your phone’s camera.</li><li>Tap Install on the page that opens.</li>` +
     `<li>If Android asks, allow installs from your browser. It only asks once.</li></ol>` +
-    `<div class="btns"><a class="btn quiet" href="${download}">Download APK</a>` +
+    `<div class="btns"><a class="btn quiet" href="${esc(download)}">Download APK</a>` +
     `<button class="btn quiet" type="button" id="copy-link" data-copy="copy-field" hidden>Copy link</button></div>` +
     `<input class="copy-field" id="copy-field" type="text" readonly value="${esc(url)}" aria-label="Build page link" hidden></aside>`
   );
@@ -138,8 +153,10 @@ function qrPanel(url: string, download: string): string {
 /** Wear OS: Builds a watch installs over adb from a computer, since a phone can't install them (docs/design.md#form-factors). */
 function watchPanel(build: PageBuild, url: string, download: string): string {
   const file = `${build.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "app"}-wear.apk`;
-  // One line each, so a paste runs them whatever the shell; the panel wraps them for show.
-  const commands = `curl -fLo ${file} ${url}/download\nadb install -r ${file}`;
+  // One line each, so a paste runs them whatever the shell; the panel wraps them for show. A Private
+  // product's signed URL holds a `&`, so the URL is quoted.
+  const source = new URL(download, url).toString();
+  const commands = `curl -fLo ${file} ${download.includes("?") ? `"${source}"` : source}\nadb install -r ${file}`;
   const sibling = build.sibling
     ? `<a class="sibling" href="/b/${esc(build.sibling.id)}">${icon(build.sibling.hasIcon ? `/b/${build.sibling.id}/icon` : null, false)}` +
       `<span><span class="small">Phone app from this run</span><span class="sibling-name">${esc(build.sibling.name)} ${esc(version(build.sibling))}</span></span></a>`
@@ -152,7 +169,7 @@ function watchPanel(build: PageBuild, url: string, download: string): string {
     `<pre class="cmd">adb connect &lt;address on your watch&gt;</pre></li>` +
     `<li><p>Download the APK and install it:</p><pre class="cmd" id="watch-commands">${esc(commands)}</pre>` +
     `<div class="btns"><button class="btn quiet" type="button" data-copy="watch-commands" hidden>Copy commands</button>` +
-    `<a class="btn quiet" href="${download}">Download APK</a></div></li></ol>${sibling}</aside>`
+    `<a class="btn quiet" href="${esc(download)}">Download APK</a></div></li></ol>${sibling}</aside>`
   );
 }
 
@@ -163,7 +180,7 @@ function wearChip(build: PageBuild): string {
 function expiredPage(build: PageBuild, next: Extract<BuildPageModel, { kind: "expired" }>["next"], ctx: RenderContext): string {
   const channel = build.channel.name;
   const removed = build.deletedReason === "operator";
-  const chips = `${wearChip(build)}<span class="chip">${esc(channel)}</span><span class="chip">${removed ? "Removed" : "Expired"}</span>`;
+  const chips = `${privateChip(build.isPrivate)}${wearChip(build)}<span class="chip">${esc(channel)}</span><span class="chip">${removed ? "Removed" : "Expired"}</span>`;
 
   let explanation: string;
   if (removed) {
@@ -204,6 +221,7 @@ function expiredPage(build: PageBuild, next: Extract<BuildPageModel, { kind: "ex
   );
 
   const body =
+    accountStrip(ctx) +
     `<header class="head"><div class="wrap">${appRow(build, chips, true)}` +
     `<div class="hero"><h1>${removed ? "This Build was removed" : "This Build has expired"}</h1><p class="lede">${explanation}</p></div></div></header>` +
     `<main class="wrap body"><section class="details" aria-labelledby="about"><h2 class="label" id="about">About this Build</h2>` +
@@ -221,18 +239,97 @@ function expiredPage(build: PageBuild, next: Extract<BuildPageModel, { kind: "ex
   );
 }
 
-// Minimal placeholders: neither page has been through a design pass yet (AGENTS.md, Design before UI).
+// A minimal placeholder: it hasn't been through a design pass yet (AGENTS.md, Design before UI).
 
 function notFoundPage(ctx: RenderContext): string {
   return messagePage("No Build here", "There is no Build at this address. Check the link, or ask whoever sent it for a new one.", ctx);
 }
 
-function privatePage(ctx: RenderContext): string {
-  return messagePage(
-    "This Build needs sign-in",
-    "Its app is private, and Testers of private apps sign in with GitHub. This Drop deployment doesn’t offer sign-in yet.",
+/** What a sign-in page stands in front of. */
+export type Gated = "Build" | "app" | "channel";
+
+const LOCK_ICON =
+  `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ` +
+  `stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
+
+/**
+ * A Private product's page with no one signed in (board A of the sign-in canvas): nothing about the
+ * Product, only the way to sign in.
+ */
+export function signInPage(gated: Gated, ctx: RenderContext): string {
+  const viewer = ctx.viewer;
+  const lede =
+    gated === "app"
+      ? "It’s private. Drop shows it to people whose GitHub account can read its repository."
+      : "It belongs to a private app. Drop shows it to people whose GitHub account can read the app’s repository.";
+  const action = viewer?.signInAvailable
+    ? `<a class="btn primary" href="${esc(signInHref(viewer.path))}">Sign in with GitHub</a>` +
+      `<p class="small">The first time, GitHub asks you to authorise this Drop deployment. It can only check which of the repositories it’s installed on you can read.</p>`
+    : `<p class="small">This Drop deployment hasn’t set up sign-in yet, so private apps can’t be opened here.</p>`;
+  return gatePage(`Sign in to see this ${gated}`, `<p class="muted">${lede}</p>`, action, ctx);
+}
+
+/** Signed in, but the GitHub account can't read the Private product's repository (board B). */
+export function noAccessPage(gated: Gated, ctx: RenderContext): string {
+  const login = ctx.viewer?.login ?? "";
+  const path = ctx.viewer?.path ?? "/";
+  const retry = `${path}${path.includes("?") ? "&" : "?"}retry=1`;
+  return gatePage(
+    `Your account can’t see this ${gated}`,
+    `<p class="muted">GitHub says <span class="mono">@${esc(login)}</span> can’t read the repository this ${gated} comes from. ` +
+      `Ask whoever sent you the link to give that account access, then try again.</p>`,
+    `<div class="gate-btns"><a class="btn primary" href="${esc(retry)}">Try again</a>${signOutButton(path, "btn quiet")}</div>` +
+      `<p class="small">Signed in to GitHub as someone else? Sign out here and on github.com, then sign in again.</p>`,
     ctx,
   );
+}
+
+function gatePage(heading: string, text: string, action: string, ctx: RenderContext): string {
+  return document(
+    { title: heading, description: null, ogTitle: null, url: null, image: null },
+    `<header class="top"><div class="wrap top-row"><a class="top-brand" href="/"><span class="mark" aria-hidden="true">${DROP_ICON_SVG}</span>Drop</a>` +
+      `${accountLinks(ctx)}</div></header>` +
+      `<main class="wrap gate"><span class="lock">${LOCK_ICON}</span><div class="hero"><h1>${esc(heading)}</h1>${text}</div>${action}</main>${footer(ctx)}`,
+  );
+}
+
+/** The signed-in Tester above a page's header (board C): who they are and Sign out. */
+export function accountStrip(ctx: RenderContext): string {
+  const viewer = ctx.viewer;
+  if (!viewer?.login) return "";
+  return `<div class="acct"><div class="wrap acct-row">Signed in as <span class="mono">@${esc(viewer.login)}</span>${signOutButton(viewer.path, "link")}</div></div>`;
+}
+
+/** The account at the right of a site page's header (boards B and D), or Sign in. */
+export function accountLinks(ctx: RenderContext): string {
+  const viewer = ctx.viewer;
+  if (!viewer) return "";
+  if (viewer.login) return `<span class="account"><span class="mono">@${esc(viewer.login)}</span>${signOutButton(viewer.path, "link")}</span>`;
+  return viewer.signInAvailable ? `<span class="account"><a href="${esc(signInHref(viewer.path))}">Sign in</a></span>` : "";
+}
+
+function signOutButton(path: string, cls: string): string {
+  return (
+    `<form class="inline" method="post" action="/auth/sign-out"><input type="hidden" name="return" value="${esc(path)}">` +
+    `<button class="${cls}" type="submit">Sign out</button></form>`
+  );
+}
+
+export function signInHref(path: string): string {
+  return `/auth/sign-in?return=${encodeURIComponent(path)}`;
+}
+
+export function privateChip(isPrivate: boolean): string {
+  return isPrivate
+    ? `<span class="chip private"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" ` +
+        `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/>` +
+        `<path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Private</span>`
+    : "";
+}
+
+/** A heading and a sentence in the Build page's style, for the few pages that need no more. */
+export function renderMessagePage(heading: string, text: string, ctx: RenderContext): string {
+  return messagePage(heading, text, ctx);
 }
 
 function messagePage(heading: string, text: string, ctx: RenderContext): string {
@@ -619,6 +716,22 @@ a.chip{text-decoration:none}
 .icon.big{width:56px;height:56px}
 .ended{max-width:560px}
 .phone-flex{display:none}
+.chip.private{display:inline-flex;align-items:center;gap:4px;font-family:inherit;font-size:12px;background:var(--fg);color:var(--bg)}
+.acct{background:var(--surface);border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
+.acct-row{display:flex;justify-content:flex-end;align-items:center;gap:10px;padding-block:8px}
+.inline{display:inline;margin:0}
+button.link{background:none;border:0;padding:0;font:inherit;color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px;cursor:pointer}
+.account{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)}
+.top{background:var(--surface);border-bottom:1px solid var(--line)}
+.top-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding-block:14px}
+.top-brand{display:flex;align-items:center;gap:10px;font-weight:600;color:var(--fg);text-decoration:none}
+.top-brand .mark svg{display:block;width:28px;height:28px}
+.gate{max-width:560px;display:grid;gap:20px;padding-block:56px 40px;justify-items:start}
+.gate .hero p{margin:0}
+.gate .btn{width:100%}
+.gate-btns{display:grid;gap:8px;width:100%}
+.lock{width:56px;height:56px;border-radius:16px;background:var(--chip);display:flex;align-items:center;justify-content:center;color:var(--fg)}
+.brand-row{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
 @media (max-width:720px){.cards{grid-template-columns:minmax(0,1fr)}.card-mid .qr{display:none}.phone-flex{display:flex}
 .item{grid-template-columns:minmax(0,1fr)}.site{padding-block:18px 20px;gap:20px}
 .brand{gap:14px}.brand .logo svg{width:48px;height:48px}}

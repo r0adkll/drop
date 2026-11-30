@@ -65,6 +65,8 @@ export interface SetupContext {
   secretsChanged: boolean;
   /** Work an earlier stage left for the operator, repeated at the end. */
   deferred: string[];
+  /** Set when this run created the GitHub App, whose manifest carried everything sign-in needs. */
+  appCreated?: boolean;
 }
 
 /** done: this run did the work. unchanged: it was already done. deferred: left for the operator. */
@@ -81,6 +83,7 @@ export interface Stage {
 /** Every secret setup writes to .dev.vars, which the Worker reads as secrets. */
 export const WORKER_SECRETS = [
   "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET", "GITHUB_APP_CLIENT_SECRET",
+  "SESSION_ENCRYPTION_KEY",
 ] as const;
 
 export const DEFAULT_WORKER_NAME = "drop";
@@ -337,6 +340,7 @@ export const appStage: Stage = {
     ctx.files.writeDevVars(appSecrets(app));
     ctx.files.writeLock({ ...lockOf(ctx), app: { id: app.id, slug: app.slug, clientId: app.client_id } });
     ctx.secretsChanged = true;
+    ctx.appCreated = true;
     // A manifest can't carry a logo, so the App starts with GitHub's generated one.
     ctx.deferred.push(`Give the GitHub App Drop's icon: upload ${APP_LOGO} under Display information at https://github.com/settings/apps/${app.slug}`);
     return { status: "done", summary: `Created ${app.name} (${app.html_url}); its secrets are in .dev.vars.` };
@@ -344,7 +348,63 @@ export const appStage: Stage = {
 };
 
 // ---------------------------------------------------------------------------------------------
-// 6. First deploy
+// 6. Sign-in (docs/design.md#sign-in)
+
+/** Whether the App's *Enable Device Flow* setting is on, asked by starting a device flow that is left to expire. */
+export async function deviceFlowEnabled(fetchFn: typeof fetch, clientId: string): Promise<boolean | undefined> {
+  try {
+    const response = await fetchFn("https://github.com/login/device/code", {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: clientId }),
+    });
+    const body = (await response.json()) as { error?: string; device_code?: string };
+    if (body.error === "device_flow_disabled") return false;
+    return typeof body.device_code === "string" ? true : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export const signInStage: Stage = {
+  title: "Sign-in",
+  async run(ctx) {
+    const lock = lockOf(ctx);
+    const done: string[] = [];
+    const vars = ctx.files.readDevVars();
+    const newKey = !vars.SESSION_ENCRYPTION_KEY;
+    if (newKey) {
+      // Encrypts Testers' GitHub tokens and signs Private downloads (ADR 0020). Replacing it signs
+      // every Tester out.
+      ctx.files.writeDevVars({ SESSION_ENCRYPTION_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url") });
+      ctx.secretsChanged = true;
+      done.push("generated SESSION_ENCRYPTION_KEY in .dev.vars");
+    }
+    if (!lock.app?.clientId) {
+      return newKey
+        ? { status: "done", summary: "Generated SESSION_ENCRYPTION_KEY; sign-in needs the GitHub App too." }
+        : { status: "unchanged", summary: "SESSION_ENCRYPTION_KEY is set; sign-in needs the GitHub App too." };
+    }
+    const settings = `https://github.com/settings/apps/${lock.app.slug}`;
+    const enabled = await deviceFlowEnabled(ctx.io.fetch, lock.app.clientId);
+    if (enabled === false) {
+      ctx.deferred.push(`Let apps sign Testers in: tick Enable Device Flow under Identifying and authorizing users at ${settings}`);
+    }
+    // An App made before sign-in has no callback URL, and GitHub's API can't add one: ask once, when
+    // this deployment first gets its key.
+    if (newKey && !ctx.appCreated) {
+      ctx.deferred.push(`Let Testers sign in on the web: add ${ctx.files.config.url}/auth/callback as a Callback URL under Identifying and authorizing users at ${settings}`);
+    }
+    if (enabled === false || (newKey && !ctx.appCreated)) {
+      return { status: "deferred", summary: "Sign-in needs a change in the GitHub App's settings, listed at the end." };
+    }
+    if (done.length > 0) return { status: "done", summary: "Generated SESSION_ENCRYPTION_KEY; Testers can sign in." };
+    return { status: "unchanged", summary: enabled ? "Sign-in is set up." : "SESSION_ENCRYPTION_KEY is set; GitHub didn't say whether the device flow is on." };
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// 7. First deploy
 
 export const firstDeployStage: Stage = {
   title: "First deploy",
@@ -379,7 +439,7 @@ export const firstDeployStage: Stage = {
 };
 
 // ---------------------------------------------------------------------------------------------
-// 7. CI credentials
+// 8. CI credentials
 
 /** owner/name of a GitHub remote URL, in any of the forms git prints. */
 export function githubRepositoryOf(remoteUrl: string): string | undefined {
@@ -455,7 +515,7 @@ export const ciStage: Stage = {
 };
 
 // ---------------------------------------------------------------------------------------------
-// 8. Finish
+// 9. Finish
 
 export const finishStage: Stage = {
   title: "Finish",
@@ -471,7 +531,7 @@ export const finishStage: Stage = {
   },
 };
 
-export const STAGES: Stage[] = [cloudflareAccountStage, databaseStage, storageStage, ownersStage, appStage, firstDeployStage, ciStage, finishStage];
+export const STAGES: Stage[] = [cloudflareAccountStage, databaseStage, storageStage, ownersStage, appStage, signInStage, firstDeployStage, ciStage, finishStage];
 
 /** Runs every stage in order, announcing each with its position, and stops at the first failure. */
 export async function runSetup(ctx: SetupContext, stages: Stage[] = STAGES): Promise<StageResult[]> {

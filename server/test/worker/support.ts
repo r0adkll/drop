@@ -77,6 +77,7 @@ export async function createTestApp(overrides: Partial<Dependencies> = {}) {
     verifyToken: createTokenVerifier({ audience: AUDIENCE, fetch: keys.fetch, now: () => now }),
     presigner: () => r2Presigner({ accountId: "test-account", accessKeyId: "test-key", secretAccessKey: "test-secret", bucket: "drop-builds" }),
     github: () => undefined,
+    oauth: () => undefined,
     now: () => now,
     ...overrides,
   });
@@ -151,6 +152,8 @@ export async function seedBuild(
     openInApp?: string | null;
     signer?: string;
     formFactor?: "mobile" | "wear";
+    /** The repository's visibility, for a new Product: `private` makes it a Private product. */
+    visibility?: "public" | "private";
   } = {},
 ): Promise<SeededBuild> {
   const db = env.DB;
@@ -161,9 +164,9 @@ export async function seedBuild(
     db
       .prepare(
         `INSERT INTO products (application_id, repository_id, repository, repository_visibility, created_at)
-         VALUES (?, ?, ?, 'public', 0) ON CONFLICT (application_id) DO NOTHING`,
+         VALUES (?, ?, ?, ?, 0) ON CONFLICT (application_id) DO NOTHING`,
       )
-      .bind(applicationId, options.repositoryId ?? 1001, options.repository ?? "your-org/trailhead"),
+      .bind(applicationId, options.repositoryId ?? 1001, options.repository ?? "your-org/trailhead", options.visibility ?? "public"),
     db
       .prepare(
         `INSERT INTO channels (application_id, name, is_default, pull_request, created_at) VALUES (?, ?, ?, ?, 0)

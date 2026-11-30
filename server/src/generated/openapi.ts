@@ -101,6 +101,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts signing an app in with GitHub's device flow, which Drop runs on its behalf.
+         * @description For a Private product (ADR 0014, ADR 0020). The app shows `userCode` and sends the Tester to `verificationUri`, then polls with `signInId` no more often than `interval` seconds. `503 sign_in_unavailable` when the deployment hasn't set up sign-in, or its GitHub App's device flow is off.
+         */
+        post: operations["startSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sign-in/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks whether the Tester has approved a sign-in on GitHub.
+         * @description Answers `pending` until they have, then `signed_in` once with the app session's token, or `denied` or `expired`. A poll sooner than the interval answers `pending` without asking GitHub. An unknown or finished sign-in answers `expired`.
+         */
+        post: operations["pollSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Signs an app out, deleting its session and the GitHub tokens Drop kept for it. */
+        delete: operations["signOut"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/": {
         parameters: {
             query?: never;
@@ -110,7 +167,7 @@ export interface paths {
         };
         /**
          * The index of Products.
-         * @description Server-rendered HTML (docs/design.md#site-pages): a card per Public product with its default Channel's newest Build. Off when the deployment config sets pages.index to false.
+         * @description Server-rendered HTML (docs/design.md#site-pages): a card per Product the visitor may see, Public ones and the Private ones a signed-in Tester can read, with its default Channel's newest Build. Off when the deployment config sets pages.index to false.
          */
         get: operations["getIndexPage"];
         put?: never;
@@ -170,7 +227,7 @@ export interface paths {
         };
         /**
          * The Build page.
-         * @description Server-rendered HTML (docs/design.md#build-pages): the Build with its QR code and install button, or its expired state. A Build of a Private product gets a sign-in placeholder (403) until milestone 2, and an unknown ID a not-found page (404). Served with a Content Security Policy that allows nothing beyond the page itself.
+         * @description Server-rendered HTML (docs/design.md#build-pages): the Build with its QR code and install button, or its expired state. A Build of a Private product asks a visitor who isn't signed in to sign in, and tells a signed-in Tester whose GitHub account can't read its repository so (both 403, revealing nothing about it); an unknown ID gets a not-found page (404). Served with a Content Security Policy that allows nothing beyond the page itself.
          */
         get: operations["getBuildPage"];
         put?: never;
@@ -190,11 +247,65 @@ export interface paths {
         };
         /**
          * The Build's APK.
-         * @description Streams the APK as an attachment. Supports a single byte range with If-Range, so interrupted downloads resume; a range against a file that has since been replaced gets the whole file. Unavailable for expired Builds and Private products.
+         * @description Streams the APK as an attachment. Supports a single byte range with If-Range, so interrupted downloads resume; a range against a file that has since been replaced gets the whole file. Unavailable for expired Builds. A Private product's needs a signature from its Build page or Update (`expires` and `sig`, valid an hour), or a web session that can read its repository; without one it answers 404 like an unknown Build.
          */
         get: operations["downloadBuild"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Starts a web sign-in with the deployment's GitHub App.
+         * @description Redirects to GitHub's authorisation page, which returns to `/auth/callback` (docs/design.md#sign-in). Without sign-in set up, an HTML page says so.
+         */
+        get: operations["signInWithGitHub"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where GitHub returns a web sign-in; sets the session cookie and returns to the page it began on. */
+        get: operations["gitHubSignInCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sign-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ends the browser's session and returns to the page it was on. */
+        post: operations["signOutOfWeb"];
         delete?: never;
         options?: never;
         head?: never;
@@ -318,7 +429,35 @@ export interface components {
          * @description A stable, machine-readable reason. New codes may be added; clients treat an unknown code as a generic failure.
          * @enum {string}
          */
-        ErrorCode: "not_found" | "internal" | "invalid_request" | "token_missing" | "token_invalid" | "owner_not_listed" | "app_not_installed" | "repository_not_selected" | "webhook_signature_invalid" | "event_not_allowed" | "product_bound_to_other_repository" | "channel_invalid" | "channel_ref_mismatch" | "channel_ended" | "default_branch_ref_invalid" | "build_exists_for_run" | "build_removed" | "build_not_found" | "build_run_mismatch" | "file_missing" | "file_size_mismatch" | "file_checksum_mismatch" | "product_not_found" | "sign_in_required";
+        ErrorCode: "not_found" | "internal" | "invalid_request" | "token_missing" | "token_invalid" | "owner_not_listed" | "app_not_installed" | "repository_not_selected" | "webhook_signature_invalid" | "event_not_allowed" | "product_bound_to_other_repository" | "channel_invalid" | "channel_ref_mismatch" | "channel_ended" | "default_branch_ref_invalid" | "build_exists_for_run" | "build_removed" | "build_not_found" | "build_run_mismatch" | "file_missing" | "file_size_mismatch" | "file_checksum_mismatch" | "product_not_found" | "sign_in_required" | "no_access" | "sign_in_unavailable";
+        SignIn: {
+            /** @description The secret the app polls with. Keep it to this sign-in. */
+            signInId: string;
+            /** @description The code the Tester enters on GitHub, such as `WDJB-MJHT`. */
+            userCode: string;
+            /**
+             * Format: uri
+             * @description Where they enter it, normally https://github.com/login/device.
+             */
+            verificationUri: string;
+            /** Format: date-time */
+            expiresAt: string;
+            /** @description Seconds to wait between polls. */
+            interval: number;
+        };
+        SignInPoll: {
+            signInId: string;
+        };
+        SignInPollResult: {
+            /** @enum {string} */
+            status: "pending" | "signed_in" | "denied" | "expired";
+            /** @description With `pending`, the seconds to wait before the next poll. */
+            interval?: number;
+            /** @description With `signed_in`, the app session's token, sent as a bearer token from now on. */
+            token?: string;
+            /** @description With `signed_in`, the Tester's GitHub login. */
+            login?: string;
+        };
         WebhookResult: {
             /**
              * @description Whether Drop recorded anything from the event.
@@ -589,7 +728,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The answer. `404 product_not_found` when the deployment has no such Product, and `403 sign_in_required` for a Private product, which milestone 1 doesn't serve. */
+            /** @description The answer. `404 product_not_found` when the deployment has no such Product. For a Private product, `403 sign_in_required` without a live app session and `403 no_access` when the session's GitHub account can't read its repository; neither reveals anything else. A Private product's `downloadUrl` is signed and works for an hour. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -624,7 +763,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The answer. `404 build_not_found` when there is no such Build of the installed Product and Form factor, and `403 sign_in_required` for a Private product. */
+            /** @description The answer. `404 build_not_found` when there is no such Build of the installed Product and Form factor, and `403 sign_in_required` or `403 no_access` for a Private product, as for the Update check. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -632,6 +771,71 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["BuildCheck"];
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    startSignIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A sign-in in progress. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignIn"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    pollSignIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignInPoll"];
+            };
+        };
+        responses: {
+            /** @description Where the sign-in is. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInPollResult"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    signOut: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed out, or there was no such session. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };
@@ -654,7 +858,7 @@ export interface operations {
                     "text/html": string;
                 };
             };
-            /** @description The Product is Private. */
+            /** @description The Product is Private and the visitor may not see it (not signed in, or their account can't read its repository). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -694,7 +898,7 @@ export interface operations {
                     "text/html": string;
                 };
             };
-            /** @description The Product is Private. */
+            /** @description The Product is Private and the visitor may not see it (not signed in, or their account can't read its repository). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -736,7 +940,7 @@ export interface operations {
                     "text/html": string;
                 };
             };
-            /** @description The Product is Private. */
+            /** @description The Product is Private and the visitor may not see it (not signed in, or their account can't read its repository). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -761,6 +965,8 @@ export interface operations {
             query?: {
                 /** @description `failed` when Open in App fell back to the page because the browser found no app to open (ADR 0018); the page then says so. */
                 open?: "failed";
+                /** @description `1` from Try again: asks GitHub about the signed-in Tester's access at once, rather than using the answer Drop keeps for 10 minutes. */
+                retry?: "1";
             };
             header?: never;
             path: {
@@ -779,7 +985,7 @@ export interface operations {
                     "text/html": string;
                 };
             };
-            /** @description The Build belongs to a Private product. */
+            /** @description The Build belongs to a Private product the visitor may not see. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -801,7 +1007,12 @@ export interface operations {
     };
     downloadBuild: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description When a signed URL stops working, in seconds since the epoch. */
+                expires?: number;
+                /** @description The URL's signature. */
+                sig?: string;
+            };
             header?: {
                 Range?: string;
                 "If-Range"?: string;
@@ -846,6 +1057,90 @@ export interface operations {
                 content?: never;
             };
             default: components["responses"]["Error"];
+        };
+    };
+    signInWithGitHub: {
+        parameters: {
+            query?: {
+                /** @description The path on this deployment to come back to, such as `/b/k7Qm2xPa`. */
+                return?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description To GitHub. */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The deployment hasn't set up sign-in. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+        };
+    };
+    gitHubSignInCallback: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Back to the page the sign-in began on. */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The sign-in didn't come from this browser, or GitHub refused it. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+        };
+    };
+    signOutOfWeb: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/x-www-form-urlencoded": {
+                    return?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Back to the page, signed out. */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     getBuildQrCode: {

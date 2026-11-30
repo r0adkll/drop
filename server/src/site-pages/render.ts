@@ -1,7 +1,25 @@
 // The index, Product and Channel pages (docs/design.md#site-pages), in the Build page's document,
 // styles and script, as agreed on the site pages canvas.
 
-import { ago, date, document, esc, footer, formatSize, icon, time, version, type RenderContext, type RenderedPage } from "../build-page/render";
+import {
+  accountLinks,
+  accountStrip,
+  ago,
+  date,
+  document,
+  esc,
+  footer,
+  formatSize,
+  icon,
+  noAccessPage,
+  privateChip,
+  signInPage,
+  time,
+  version,
+  type Gated,
+  type RenderContext,
+  type RenderedPage,
+} from "../build-page/render";
 import { closedPullRequestHours } from "../config";
 import { DROP_ICON_SVG } from "../icon";
 import { qrSvg } from "../qr";
@@ -21,10 +39,10 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export function renderIndex(products: ProductSummary[], ctx: RenderContext): RenderedPage {
   const cards = products.map((product) => indexCard(product, ctx)).join("");
   const body =
-    `<header class="head"><div class="wrap"><div class="brand"><span class="logo" aria-hidden="true">${DROP_ICON_SVG}</span><div class="hero">` +
+    `<header class="head"><div class="wrap"><div class="brand-row"><div class="brand"><span class="logo" aria-hidden="true">${DROP_ICON_SVG}</span><div class="hero">` +
     `<h1>Apps</h1>` +
     `<p class="lede">Test builds from CI. Scan a code with your Android phone, or open an app to see its channels.</p>` +
-    `</div></div></div></header>` +
+    `</div></div>${accountLinks(ctx)}</div></div></header>` +
     `<main class="wrap site">${products.length > 0 ? `<div class="cards">${cards}</div>` : `<p class="muted">No apps have Builds here yet.</p>`}</main>` +
     footer(ctx);
   return { status: 200, html: document({ title: `Apps · ${new URL(ctx.baseUrl).host}`, description: null, ogTitle: null, url: null, image: null }, body) };
@@ -45,7 +63,7 @@ function indexCard(product: ProductSummary, ctx: RenderContext): string {
       `<div><b>${esc(version(home.newest))}</b></div><div>${esc(home.newest.headline)}</div>` +
       `<div class="small">${ago(home.newest.uploadedAt)} · ${formatSize(home.newest.fileSize)}</div>` +
       `<a href="${buildPath(home.newest.id)}">Open its Build page</a>` +
-      `<a class="btn primary phone-flex" href="${buildPath(home.newest.id)}/download">Install · ${formatSize(home.newest.fileSize)}</a>` +
+      `<a class="btn primary phone-flex" href="${esc(home.newest.downloadPath)}">Install · ${formatSize(home.newest.fileSize)}</a>` +
       `</div><div class="qr" role="img" aria-label="QR code for its Build page">${qrSvg(`${ctx.baseUrl}${buildPath(home.newest.id)}`)}</div></div>`
     : `<div class="stack"><p class="label">No Builds on its default channel yet</p>` +
       `<div class="muted">Its other channels have Builds; open the app to see them.</div></div>`;
@@ -60,18 +78,20 @@ function productHeading(product: ProductSummary, big: boolean): string {
   const name = big ? `<h1>${esc(product.name)}</h1>` : `<a class="card-name" href="${productPath(product.applicationId)}">${esc(product.name)}</a>`;
   return (
     `<div class="card-top">${icon(src, false).replace('class="icon', big ? 'class="icon big' : 'class="icon')}` +
-    `<div class="stack">${name}<div class="small"><a href="${github(product.repository)}">${esc(product.repository)}</a>` +
+    `<div class="stack"><div class="item-head">${name}${privateChip(product.isPrivate)}</div>` +
+    `<div class="small"><a href="${github(product.repository)}">${esc(product.repository)}</a>` +
     (big ? ` · <span class="mono">${esc(product.applicationId)}</span>` : "") +
     `</div></div></div>`
   );
 }
 
 export function renderProductPage(model: ProductPageModel, ctx: RenderContext): RenderedPage {
-  if (model.kind !== "product") return refusal(model.kind, ctx);
+  if (model.kind !== "product") return refusal(model.kind, "app", ctx);
   const { product } = model;
   const channels = product.channels.filter((c) => c.pullRequest === null);
   const pullRequests = product.channels.filter((c) => c.pullRequest !== null);
   const body =
+    accountStrip(ctx) +
     `<header class="head"><div class="wrap"><p class="crumbs"><a href="/">Apps</a> / ${esc(product.name)}</p>${productHeading(product, true)}</div></header>` +
     `<main class="wrap site">` +
     (channels.length > 0 ? section("Channels", channels.map((c) => channelRow(product, c)).join("")) : "") +
@@ -110,7 +130,7 @@ function pullRequestRow(product: ProductSummary, channel: ChannelSummary): strin
 }
 
 export function renderChannelPage(model: ChannelPageModel, ctx: RenderContext): RenderedPage {
-  if (model.kind === "private" || model.kind === "not_found") return refusal(model.kind, ctx);
+  if (model.kind === "sign_in" || model.kind === "no_access" || model.kind === "not_found") return refusal(model.kind, "channel", ctx);
   const { product } = model;
   const crumbs = `<p class="crumbs"><a href="/">Apps</a> / <a href="${productPath(product.applicationId)}">${esc(product.name)}</a> / ${esc(model.channel.name)}</p>`;
   const pr = model.channel.pullRequest;
@@ -127,6 +147,7 @@ export function renderChannelPage(model: ChannelPageModel, ctx: RenderContext): 
         `<a class="btn primary" href="${channelPath(product.applicationId, next.channel)}">Open ${esc(next.channel)}</a>`
       : `<p class="muted">${esc(product.name)} has no default channel yet, so there is nothing newer to offer.</p>`;
     const body =
+      accountStrip(ctx) +
       `<header class="head"><div class="wrap"><div class="hero">${crumbs}` +
       `<div class="item-head"><span class="chip">${esc(channel.name)}</span>${pr !== null ? `<span class="small">Pull request ${prLink} · ${state}</span>` : ""}</div>` +
       `<h1>${esc(heading)}</h1></div></div></header>` +
@@ -148,8 +169,9 @@ export function renderChannelPage(model: ChannelPageModel, ctx: RenderContext): 
       ? `Each upload adds a Build. The newest is kept while ${pr !== null ? "the pull request is open" : "it is the newest"}; older ones are deleted ${days} days after upload.`
       : `This pull request was ${state}; its Builds are deleted ${time(channel.endedAt + closedPullRequestHours(product.applicationId) * HOUR)}.`;
   const body =
+    accountStrip(ctx) +
     `<header class="head"><div class="wrap"><div class="hero">${crumbs}` +
-    `<div class="item-head"><span class="chip${channel.isDefault ? " new" : ""}">${esc(channel.name)}</span>` +
+    `<div class="item-head">${privateChip(product.isPrivate)}<span class="chip${channel.isDefault ? " new" : ""}">${esc(channel.name)}</span>` +
     (pr !== null ? `<span class="small">Pull request ${prLink} · ${state}</span>` : channel.isDefault ? `<span class="small">Default channel</span>` : "") +
     `</div><h1>${esc(heading)}</h1><p class="lede">${keptLine}</p></div></div></header>` +
     `<main class="wrap site">${section("Builds", builds.map((build) => buildRow(product, build)).join(""))}</main>` +
@@ -166,20 +188,19 @@ function buildRow(product: ProductSummary, build: ChannelBuild): string {
     `<div>${commit} ${esc(build.commitLine ?? build.headline)}</div>` +
     `<div class="small"><a href="${github(product.repository)}/actions/runs/${build.runId}">${esc(build.workflow)} #${build.runNumber}</a> · ${ago(build.uploadedAt)} · ${formatSize(build.fileSize)} · ${kept}</div>` +
     `</div><div class="acts">` +
-    (build.newest ? `<a class="btn primary phone-flex" href="${buildPath(build.id)}/download">Install</a>` : "") +
+    (build.newest ? `<a class="btn primary phone-flex" href="${esc(build.downloadPath)}">Install</a>` : "") +
     `<a href="${buildPath(build.id)}">Build page</a></div></div>`
   );
 }
 
-function refusal(kind: "private" | "not_found", ctx: RenderContext): RenderedPage {
-  const [status, heading, text] =
-    kind === "private"
-      ? ([403, "This app needs sign-in", "Its repository is private, and Testers of private apps sign in with GitHub. This Drop deployment doesn’t offer sign-in yet."] as const)
-      : ([404, "Nothing here", "There is no app or channel at this address. Check the link, or start from the list of apps."] as const);
+function refusal(kind: "sign_in" | "no_access" | "not_found", gated: Gated, ctx: RenderContext): RenderedPage {
+  if (kind === "sign_in") return { status: 403, html: signInPage(gated, ctx) };
+  if (kind === "no_access") return { status: 403, html: noAccessPage(gated, ctx) };
+  const heading = "Nothing here";
   const body =
-    `<header class="head"><div class="wrap"><div class="hero"><h1>${esc(heading)}</h1><p class="lede">${esc(text)}</p>` +
-    (kind === "not_found" ? `<p><a href="/">See all apps</a></p>` : "") +
-    `</div></div></header>${footer(ctx)}`;
-  return { status, html: document({ title: heading, description: null, ogTitle: null, url: null, image: null }, body) };
+    `<header class="head"><div class="wrap"><div class="hero"><h1>${heading}</h1>` +
+    `<p class="lede">There is no app or channel at this address. Check the link, or start from the list of apps.</p>` +
+    `<p><a href="/">See all apps</a></p></div></div></header>${footer(ctx)}`;
+  return { status: 404, html: document({ title: heading, description: null, ogTitle: null, url: null, image: null }, body) };
 }
 

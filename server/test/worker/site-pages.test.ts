@@ -80,7 +80,7 @@ describe("the Product page", () => {
     await env.DB.prepare("UPDATE products SET repository_visibility = 'private' WHERE application_id = ?").bind(hidden.applicationId).run();
     const refused = await get(`/p/${hidden.applicationId}`);
     expect(refused.status).toBe(403);
-    expect(refused.html).toContain("This app needs sign-in");
+    expect(refused.html).toContain("Sign in to see this app");
     expect(refused.html).not.toContain("Trailhead");
     expect((await get(`/p/${uniqueApplicationId()}`)).status).toBe(404);
   });

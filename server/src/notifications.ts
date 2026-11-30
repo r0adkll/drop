@@ -188,8 +188,6 @@ export async function sendBuildWebhooks(env: Record<string, unknown> & { DB: D1D
   if (Object.keys(webhooks).length === 0) return [];
   const loaded = await loadAnnouncedBuild(env.DB, buildId);
   if (!loaded) return [];
-  // Private products reveal nothing outside sign-in, as their Build pages don't (ADR 0010).
-  if (!loaded.isPublic) return [];
   const { build } = loaded;
   const doFetch = options.fetch ?? fetch;
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -198,6 +196,9 @@ export async function sendBuildWebhooks(env: Record<string, unknown> & { DB: D1D
   await Promise.all(
     Object.entries(webhooks).map(async ([name, webhook]) => {
       if (webhook.products && !webhook.products.includes(build.applicationId)) return;
+      // A Private product's Builds go only to webhooks that opt in (docs/design.md#sign-in): only the
+      // operator knows whether a channel's members can read its repository.
+      if (!loaded.isPublic && webhook.includePrivate !== true) return;
       if (!coversChannel(webhook.channels, build.channel, build.isDefaultChannel)) return;
       const url = env[secretName(name)];
       if (typeof url !== "string" || !url) {

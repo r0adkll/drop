@@ -1,7 +1,8 @@
-// What the index, Product and Channel pages show (docs/design.md#site-pages), read from D1. Only
-// Public products are listed; a Private product's pages say it needs sign-in, as its Build pages do.
+// What the index, Product and Channel pages show (docs/design.md#site-pages), read from D1. Public
+// products are listed to everyone, and Private products to signed-in Testers who can read their
+// repositories (docs/design.md#sign-in); to anyone else, a Private product's pages ask them to sign in.
 
-import { isPublicProduct } from "../build-page/model";
+import type { Viewer } from "../auth/viewer";
 import { config } from "../config";
 import { describeChange } from "../headline";
 import { keptUntil, type Kept } from "../retention";
@@ -18,6 +19,8 @@ export interface BuildSummary {
   runId: number;
   uploadedAt: number;
   fileSize: number;
+  /** Where Install fetches it: signed for an hour for a Private product. */
+  downloadPath: string;
 }
 
 export interface ChannelSummary {
@@ -36,13 +39,17 @@ export interface ProductSummary {
   applicationId: string;
   name: string;
   repository: string;
+  isPrivate: boolean;
   /** A Build whose /icon route serves the Product's icon, if it has one. */
   iconBuildId: string | null;
   channels: ChannelSummary[];
   lastUploadAt: number;
 }
 
-export type ProductPageModel = { kind: "product"; product: ProductSummary } | { kind: "private" } | { kind: "not_found" };
+/** A Private product's page for someone who may not see it. */
+export type Refused = { kind: "sign_in" } | { kind: "no_access" };
+
+export type ProductPageModel = { kind: "product"; product: ProductSummary } | Refused | { kind: "not_found" };
 
 export interface ChannelBuild extends BuildSummary {
   newest: boolean;
@@ -58,7 +65,7 @@ export type ChannelPageModel =
       /** The default Channel's newest Build, where Testers are sent. */
       next: { channel: string; build: BuildSummary } | null;
     }
-  | { kind: "private" }
+  | Refused
   | { kind: "not_found" };
 
 interface BuildRow {
@@ -84,9 +91,10 @@ const LISTED = "b.form_factor = 'mobile'";
 const BUILD_COLUMNS = `b.id, b.label, b.version_name, b.version_code, b.uploaded_at, b.file_size, b.commit_sha, b.commit_message,
   b.pull_request_title, b.release_notes, b.workflow, b.run_number, b.run_id, b.icon_key`;
 
-function summary(row: BuildRow, name: string): BuildSummary {
+async function summary(row: BuildRow, name: string, viewer: Viewer, isPrivate: boolean): Promise<BuildSummary> {
   const { headline, commitLine } = describeChange(row, name);
   return {
+    downloadPath: await viewer.downloadPath(row.id, !isPrivate),
     id: row.id,
     versionName: row.version_name,
     versionCode: row.version_code,
@@ -101,33 +109,48 @@ function summary(row: BuildRow, name: string): BuildSummary {
   };
 }
 
-/** Every Public product with at least one Build, most recently active first. */
-export async function loadIndex(db: D1Database): Promise<ProductSummary[]> {
-  const { results } = await db.prepare("SELECT application_id, repository, repository_visibility FROM products").all<ProductRow>();
+/**
+ * Every Product with at least one Build that the viewer may see, most recently active first: the
+ * Public ones, and the Private ones a signed-in Tester can read.
+ */
+export async function loadIndex(db: D1Database, viewer: Viewer): Promise<ProductSummary[]> {
+  const { results } = await db.prepare("SELECT application_id, repository_id, repository, repository_visibility FROM products").all<ProductRow>();
   const products = await Promise.all(
-    results.filter((row) => isPublicProduct(row.application_id, row.repository_visibility)).map((row) => loadProduct(db, row)),
+    results.map(async (row) => {
+      const access = await accessOf(viewer, row);
+      return access === "public" || access === "granted" ? loadProduct(db, row, viewer, access === "granted") : null;
+    }),
   );
   return products.filter((product): product is ProductSummary => product !== null).sort((a, b) => b.lastUploadAt - a.lastUploadAt);
 }
 
-export async function loadProductPage(db: D1Database, applicationId: string): Promise<ProductPageModel> {
+export async function loadProductPage(db: D1Database, applicationId: string, viewer: Viewer, options: { fresh?: boolean } = {}): Promise<ProductPageModel> {
   const row = await productRow(db, applicationId);
   if (!row) return { kind: "not_found" };
-  if (!isPublicProduct(row.application_id, row.repository_visibility)) return { kind: "private" };
-  const product = await loadProduct(db, row);
+  const access = await accessOf(viewer, row, options);
+  if (access === "sign_in" || access === "no_access") return { kind: access };
+  const product = await loadProduct(db, row, viewer, access === "granted");
   return product ? { kind: "product", product } : { kind: "not_found" };
 }
 
-export async function loadChannelPage(db: D1Database, applicationId: string, channelName: string): Promise<ChannelPageModel> {
+export async function loadChannelPage(
+  db: D1Database,
+  applicationId: string,
+  channelName: string,
+  viewer: Viewer,
+  options: { fresh?: boolean } = {},
+): Promise<ChannelPageModel> {
   const row = await productRow(db, applicationId);
   if (!row) return { kind: "not_found" };
-  if (!isPublicProduct(row.application_id, row.repository_visibility)) return { kind: "private" };
+  const access = await accessOf(viewer, row, options);
+  if (access === "sign_in" || access === "no_access") return { kind: access };
+  const isPrivate = access === "granted";
   const channel = await db
     .prepare("SELECT id, name, is_default, pull_request, ended_at FROM channels WHERE application_id = ? AND name = ?")
     .bind(applicationId, channelName)
     .first<{ id: number; name: string; is_default: number; pull_request: number | null; ended_at: number | null }>();
   if (!channel) return { kind: "not_found" };
-  const product = (await loadProduct(db, row)) ?? emptyProduct(row);
+  const product = (await loadProduct(db, row, viewer, isPrivate)) ?? emptyProduct(row, isPrivate);
   const merged = channel.pull_request !== null && (await mergedPullRequests(db, applicationId)).has(channel.pull_request);
 
   const { results } = await db
@@ -149,8 +172,9 @@ export async function loadChannelPage(db: D1Database, applicationId: string, cha
     };
   }
 
+  const summaries = await Promise.all(results.map((build) => summary(build, product.name, viewer, isPrivate)));
   const builds: ChannelBuild[] = results.map((build, index) => ({
-    ...summary(build, product.name),
+    ...summaries[index]!,
     newest: index === 0,
     kept: keptUntil({
       applicationId,
@@ -179,19 +203,28 @@ export async function loadChannelPage(db: D1Database, applicationId: string, cha
 
 interface ProductRow {
   application_id: string;
+  repository_id: number;
   repository: string;
   repository_visibility: string;
 }
 
 function productRow(db: D1Database, applicationId: string): Promise<ProductRow | null> {
-  return db.prepare("SELECT application_id, repository, repository_visibility FROM products WHERE application_id = ?").bind(applicationId).first<ProductRow>();
+  return db
+    .prepare("SELECT application_id, repository_id, repository, repository_visibility FROM products WHERE application_id = ?")
+    .bind(applicationId)
+    .first<ProductRow>();
 }
 
-function emptyProduct(row: ProductRow): ProductSummary {
+function accessOf(viewer: Viewer, row: ProductRow, options?: { fresh?: boolean }) {
+  return viewer.access({ applicationId: row.application_id, repositoryId: row.repository_id, repositoryVisibility: row.repository_visibility }, options);
+}
+
+function emptyProduct(row: ProductRow, isPrivate: boolean): ProductSummary {
   return {
     applicationId: row.application_id,
     name: config.products?.[row.application_id]?.displayName ?? row.application_id,
     repository: row.repository,
+    isPrivate,
     iconBuildId: null,
     channels: [],
     lastUploadAt: 0,
@@ -199,7 +232,7 @@ function emptyProduct(row: ProductRow): ProductSummary {
 }
 
 /** A Product and each of its Channels that still has Builds, with that Channel's newest. */
-async function loadProduct(db: D1Database, row: ProductRow): Promise<ProductSummary | null> {
+async function loadProduct(db: D1Database, row: ProductRow, viewer: Viewer, isPrivate: boolean): Promise<ProductSummary | null> {
   const { results } = await db
     .prepare(
       `SELECT * FROM (
@@ -220,16 +253,18 @@ async function loadProduct(db: D1Database, row: ProductRow): Promise<ProductSumm
   const withIcon = overrides?.icon ? latest : results.filter((r) => r.icon_key).sort((a, b) => b.uploaded_at - a.uploaded_at)[0];
   const merged = await mergedPullRequests(db, row.application_id);
 
-  const channels = results.map((r): ChannelSummary => ({
-    name: r.channel,
-    isDefault: r.is_default === 1,
-    pullRequest: r.pull_request,
-    pullRequestTitle: r.pull_request_title,
-    endedAt: r.ended_at,
-    merged: r.pull_request !== null && merged.has(r.pull_request),
-    newest: summary(r, name),
-    liveBuilds: r.live,
-  }));
+  const channels = await Promise.all(
+    results.map(async (r): Promise<ChannelSummary> => ({
+      name: r.channel,
+      isDefault: r.is_default === 1,
+      pullRequest: r.pull_request,
+      pullRequestTitle: r.pull_request_title,
+      endedAt: r.ended_at,
+      merged: r.pull_request !== null && merged.has(r.pull_request),
+      newest: await summary(r, name, viewer, isPrivate),
+      liveBuilds: r.live,
+    })),
+  );
   // The default Channel first, then other named Channels by name, then pull requests: open ones by
   // newest activity, then ended ones.
   channels.sort((a, b) => order(a) - order(b) || compareWithin(a, b));
@@ -237,6 +272,7 @@ async function loadProduct(db: D1Database, row: ProductRow): Promise<ProductSumm
     applicationId: row.application_id,
     name,
     repository: row.repository,
+    isPrivate,
     iconBuildId: withIcon?.id ?? null,
     channels,
     lastUploadAt: latest.uploaded_at,

@@ -1,3 +1,4 @@
+import type { Viewer } from "../auth/viewer";
 import { config } from "../config";
 import { keptUntil, type Kept } from "../retention";
 
@@ -10,6 +11,10 @@ export interface PageBuild {
   versionName: string | null;
   versionCode: number;
   repository: string;
+  /** A Private product's Build, which only signed-in Testers who can read its repository see. */
+  isPrivate: boolean;
+  /** Where Install and Download APK fetch it: signed for an hour for a Private product. */
+  downloadPath: string;
   channel: { name: string; pullRequest: number | null; endedAt: number | null };
   runId: number;
   runNumber: number;
@@ -45,8 +50,10 @@ export interface LinkedBuild {
 
 export type BuildPageModel =
   | { kind: "not_found" }
-  /** A Build of a Private product: milestone 1 serves Public products only. */
-  | { kind: "private" }
+  /** A Private product's Build and no one signed in: the page says nothing about it. */
+  | { kind: "sign_in" }
+  /** The signed-in Tester's GitHub account can't read the Private product's repository. */
+  | { kind: "no_access" }
   | {
       kind: "available";
       build: PageBuild;
@@ -70,6 +77,7 @@ interface BuildRow {
   version_name: string | null;
   version_code: number;
   repository: string;
+  repository_id: number;
   repository_visibility: string;
   form_factor: "mobile" | "wear";
   channel_id: number;
@@ -136,12 +144,15 @@ function linked(row: LinkedRow | null): LinkedBuild | null {
   };
 }
 
-/** Everything a Build page shows, and which state it is in. */
-export async function loadBuildPage(db: D1Database, id: string): Promise<BuildPageModel> {
+/**
+ * Everything a Build page shows, and which state it is in, for this viewer; `fresh` asks GitHub about
+ * their access again whatever Drop has kept (Try again).
+ */
+export async function loadBuildPage(db: D1Database, id: string, viewer: Viewer, options: { fresh?: boolean } = {}): Promise<BuildPageModel> {
   if (!BUILD_ID.test(id)) return { kind: "not_found" };
   const row = await db
     .prepare(
-      `SELECT b.id, b.application_id, b.label, b.version_name, b.version_code, p.repository, p.repository_visibility,
+      `SELECT b.id, b.application_id, b.label, b.version_name, b.version_code, p.repository, p.repository_id, p.repository_visibility,
          b.form_factor, b.channel_id, c.name AS channel_name, c.pull_request, c.ended_at, b.run_id, b.run_number, b.workflow,
          b.commit_sha, b.commit_message, b.pull_request_title, b.release_notes, b.open_in_app, b.uploaded_at, b.file_size, b.file_sha256,
          b.signer_sha256, b.icon_key, b.deleted_at, b.deleted_reason
@@ -151,7 +162,12 @@ export async function loadBuildPage(db: D1Database, id: string): Promise<BuildPa
     .bind(id)
     .first<BuildRow>();
   if (!row) return { kind: "not_found" };
-  if (!isPublicProduct(row.application_id, row.repository_visibility)) return { kind: "private" };
+  const access = await viewer.access(
+    { applicationId: row.application_id, repositoryId: row.repository_id, repositoryVisibility: row.repository_visibility },
+    options,
+  );
+  if (access === "sign_in" || access === "no_access") return { kind: access };
+  const isPrivate = access === "granted";
 
   const build: PageBuild = {
     id: row.id,
@@ -160,6 +176,8 @@ export async function loadBuildPage(db: D1Database, id: string): Promise<BuildPa
     versionName: row.version_name,
     versionCode: row.version_code,
     repository: row.repository,
+    isPrivate,
+    downloadPath: await viewer.downloadPath(row.id, !isPrivate),
     channel: { name: row.channel_name, pullRequest: row.pull_request, endedAt: row.ended_at },
     runId: row.run_id,
     runNumber: row.run_number,

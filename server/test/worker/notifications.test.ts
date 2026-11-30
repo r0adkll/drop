@@ -120,6 +120,14 @@ describe("sendBuildWebhooks", () => {
     expect(headers.get("x-drop-signature-256")).toBe(`sha256=${[...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("")}`);
   });
 
+  it("announces a Private product only to a webhook that opts in", async () => {
+    const seeded = await seedBuild({ channel: "main", visibility: "private", repositoryId: 7301 });
+    const recorder = recordingFetch();
+    const webhooks = { team: { format: "slack" as const }, testers: { format: "slack" as const, includePrivate: true } };
+    expect(await sendBuildWebhooks(environment({ WEBHOOK_TESTERS: "https://hooks.example.com/testers" }), BASE, seeded.id, { fetch: recorder.fetch, sleep: noSleep, webhooks })).toEqual(["testers"]);
+    expect(recorder.requests).toHaveLength(1);
+  });
+
   it("announces nothing for a Private product or a webhook without its secret", async () => {
     const seeded = await seedBuild({ channel: "main" });
     await env.DB.prepare("UPDATE products SET repository_visibility = 'private' WHERE application_id = ?").bind(seeded.applicationId).run();

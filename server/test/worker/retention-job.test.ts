@@ -133,7 +133,8 @@ describe("noteDeletedBuilds", () => {
     const repositoryId = uniqueRepositoryId();
     const applicationId = uniqueApplicationId();
     await seedBuild({ applicationId, repositoryId, channel: "main", runId: 1 });
-    const a = await seedBuild({ applicationId, repositoryId, channel: "pr/142", runId: 2, deletedAt: now - DAY });
+    // Deleted before b, so the note dates the deletion by b's fixed time whenever the tests run.
+    const a = await seedBuild({ applicationId, repositoryId, channel: "pr/142", runId: 2, deletedAt: Date.UTC(2026, 9, 16, 9, 0) });
     const b = await seedBuild({ applicationId, repositoryId, channel: "pr/142", runId: 3, deletedAt: options.deleteAll ? Date.UTC(2026, 9, 16, 16, 30) : null });
     await endChannel(a.channelId, now - 2 * DAY);
     const commentId = options.commentId === undefined ? 9_100_000 + repositoryId : options.commentId;
@@ -203,6 +204,7 @@ describe("runScheduled", () => {
         throw new Error("unused");
       },
       github: () => undefined,
+      oauth: () => undefined,
       now: () => now,
     };
     await expect(runScheduled(deps, env)).rejects.toThrow(/drop setup/);

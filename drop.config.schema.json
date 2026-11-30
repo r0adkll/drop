@@ -140,6 +140,10 @@
           "items": {
             "$ref": "#/$defs/channelPattern"
           }
+        },
+        "includePrivate": {
+          "description": "true also announces Private products' Builds; their messages link to Build pages that ask for sign-in. Off by default, since a channel's members may not be able to read the repository.",
+          "type": "boolean"
         }
       }
     },

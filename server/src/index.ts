@@ -1,5 +1,21 @@
 import { Hono, type Context } from "hono";
 import { installationAllowedRepositories, type AllowedRepositories, type AllowList } from "./allowed-repositories";
+import { createGitHubOAuth, type GitHubOAuth } from "./auth/github-oauth";
+import { randomToken } from "./auth/keys";
+import { createSession, deleteExpiredSessions, pollDeviceSignIn, startDeviceSignIn, WEB_SESSION_MS, type SessionKind } from "./auth/sessions";
+import {
+  authSetup,
+  bearerToken,
+  createViewer,
+  SESSION_COOKIE,
+  sessionCookie,
+  signOut,
+  verifyDownloadSignature,
+  type AuthSetup,
+  type Viewer,
+} from "./auth/viewer";
+import type { PageViewer } from "./build-page/render";
+import { renderMessagePage } from "./build-page/render";
 import { config, indexPagesEnabled, lock } from "./config";
 import { ApiError, type ErrorBody } from "./errors";
 import type { components } from "./generated/openapi";
@@ -33,6 +49,8 @@ export interface Dependencies {
   presigner: (env: Env) => Presigner;
   /** The deployment's GitHub App, or undefined until setup has created it and its key is set. */
   github: (env: Env) => GitHubApp | undefined;
+  /** The GitHub App's OAuth, for signing Testers in; undefined until setup has created the App. */
+  oauth: (env: Env) => GitHubOAuth | undefined;
   now: () => number;
   /** The fetch outgoing webhooks use; tests replace it. */
   webhookFetch?: typeof fetch;
@@ -60,6 +78,108 @@ export function createApp(deps: Dependencies) {
       }
     };
   }
+
+  // -------------------------------------------------------------------------------------------
+  // Sign-in (docs/design.md#sign-in, ADR 0020)
+
+  const setupFor = (env: Env): Promise<AuthSetup | undefined> => authSetup((env as AuthEnv).SESSION_ENCRYPTION_KEY, deps.oauth(env));
+
+  /** The viewer behind a browser's session cookie, or an app's bearer token. */
+  async function viewerOf(c: Context<{ Bindings: Env }>, kind: SessionKind): Promise<Viewer> {
+    const token = kind === "web" ? sessionCookie(c.req.header("cookie")) : bearerToken(c.req.header("authorization"));
+    return createViewer(c.env.DB, await setupFor(c.env), deps.now, token ? { token, kind } : undefined);
+  }
+
+  /** What a page needs to know about its viewer, and the headers that go with it. */
+  function pageViewer(c: Context<{ Bindings: Env }>, viewer: Viewer): PageViewer {
+    const url = new URL(c.req.url);
+    url.searchParams.delete("retry");
+    return {
+      login: viewer.session?.login ?? null,
+      signInAvailable: viewer.signInAvailable && (deps.oauth(c.env)?.webFlowAvailable ?? false),
+      path: safeReturn(url.pathname + url.search),
+    };
+  }
+
+  app.get("/auth/sign-in", async (c) => {
+    const setup = await setupFor(c.env);
+    const returnTo = safeReturn(c.req.query("return"));
+    if (!setup || !setup.oauth.webFlowAvailable) {
+      return c.html(
+        renderMessagePage("Sign-in isn’t set up", "This Drop deployment can’t sign Testers in yet. Its operator finishes setting it up with ./drop setup.", { baseUrl: config.url }),
+        503,
+        pageHeaders(await pageContentSecurityPolicy(), false),
+      );
+    }
+    const state = randomToken();
+    c.header("set-cookie", cookie(SIGN_IN_COOKIE, `${state}.${btoa(returnTo)}`, { path: "/auth", maxAge: 600 }));
+    return c.redirect(setup.oauth.authorizeUrl(`${config.url}/auth/callback`, state), 302);
+  });
+
+  app.get("/auth/callback", async (c) => {
+    const setup = await setupFor(c.env);
+    const [state, encodedReturn] = (readCookie(c.req.header("cookie"), SIGN_IN_COOKIE) ?? "").split(".");
+    let returnTo = "/";
+    try {
+      returnTo = safeReturn(encodedReturn ? atob(encodedReturn) : undefined);
+    } catch {
+      // A mangled cookie: start again from the index.
+    }
+    const failed = async (heading: string, text: string) =>
+      c.html(renderMessagePage(heading, text, { baseUrl: config.url }), 400, {
+        ...pageHeaders(await pageContentSecurityPolicy(), false),
+        "set-cookie": cookie(SIGN_IN_COOKIE, "", { path: "/auth", maxAge: 0 }),
+      });
+    if (!setup || !state || c.req.query("state") !== state) {
+      return failed("Sign-in didn’t finish", "It didn’t start from this browser, or took too long. Go back to the page and sign in again.");
+    }
+    c.header("set-cookie", cookie(SIGN_IN_COOKIE, "", { path: "/auth", maxAge: 0 }));
+    // Cancelled on GitHub: back to the page, still signed out.
+    if (c.req.query("error")) return c.redirect(returnTo, 302);
+    const code = c.req.query("code");
+    const tokens = code ? await setup.oauth.exchangeCode(code, `${config.url}/auth/callback`) : undefined;
+    const user = tokens ? await setup.oauth.user(tokens.accessToken) : undefined;
+    if (!tokens || !user) return failed("Sign-in didn’t finish", "GitHub didn’t accept the sign-in. Go back to the page and try again.");
+    const { token } = await createSession({ db: c.env.DB, keys: setup.keys, oauth: setup.oauth, now: deps.now }, "web", user, tokens);
+    c.header("set-cookie", cookie(SESSION_COOKIE, token, { path: "/", maxAge: WEB_SESSION_MS / 1000 }), { append: true });
+    return c.redirect(returnTo, 302);
+  });
+
+  app.post("/auth/sign-out", async (c) => {
+    // A form on this deployment's own pages; a post from anywhere else is ignored.
+    const origin = c.req.header("origin");
+    const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
+    const returnTo = safeReturn(typeof form.return === "string" ? form.return : undefined);
+    if (origin && origin !== new URL(config.url).origin) return c.redirect(returnTo, 303);
+    await signOut(c.env.DB, await viewerOf(c, "web"));
+    c.header("set-cookie", cookie(SESSION_COOKIE, "", { path: "/", maxAge: 0 }));
+    return c.redirect(returnTo, 303);
+  });
+
+  app.post("/api/v1/sign-in", async (c) => {
+    const setup = await setupFor(c.env);
+    const signIn = setup ? await startDeviceSignIn({ db: c.env.DB, keys: setup.keys, oauth: setup.oauth, now: deps.now }) : undefined;
+    if (!signIn) throw new ApiError(503, "sign_in_unavailable", "This deployment can't sign apps in: its sign-in isn't set up, or its GitHub App's device flow is off.");
+    return c.json<components["schemas"]["SignIn"]>(
+      { signInId: signIn.signInId, userCode: signIn.userCode, verificationUri: signIn.verificationUri, expiresAt: new Date(signIn.expiresAt).toISOString(), interval: signIn.interval },
+      201,
+      { "cache-control": "no-store" },
+    );
+  });
+
+  app.post("/api/v1/sign-in/poll", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { signInId?: unknown };
+    if (typeof body.signInId !== "string" || body.signInId.length > 200) throw new ApiError(400, "invalid_request", "signInId is required.");
+    const setup = await setupFor(c.env);
+    if (!setup) throw new ApiError(503, "sign_in_unavailable", "This deployment can't sign apps in.");
+    const result = await pollDeviceSignIn({ db: c.env.DB, keys: setup.keys, oauth: setup.oauth, now: deps.now }, body.signInId);
+    return c.json<components["schemas"]["SignInPollResult"]>(result, 200, { "cache-control": "no-store" });
+  });
+
+  app.delete("/api/v1/session", async (c) => {
+    await signOut(c.env.DB, await viewerOf(c, "app"));
+    return c.body(null, 204);
+  });
 
   app.get("/api/v1/health", (c) => c.json<Health>({ status: "ok" }));
 
@@ -107,7 +227,7 @@ export function createApp(deps: Dependencies) {
 
   app.get("/api/v1/update", async (c) => {
     const installed = parseUpdateCheck(new URL(c.req.url).searchParams);
-    const answer = await checkForUpdate(c.env.DB, installed, deps.now());
+    const answer = await checkForUpdate(c.env.DB, installed, deps.now(), await viewerOf(c, "app"));
     return c.json(answer, 200, { "cache-control": "no-store" });
   });
 
@@ -116,7 +236,7 @@ export function createApp(deps: Dependencies) {
     const buildId = c.req.param("buildId");
     const installed = parseUpdateCheck(new URL(c.req.url).searchParams);
     if (!BUILD_ID.test(buildId)) throw new ApiError(404, "build_not_found", `There is no Build ${buildId}.`);
-    const answer = await checkBuild(c.env.DB, buildId, installed, deps.now());
+    const answer = await checkBuild(c.env.DB, buildId, installed, deps.now(), await viewerOf(c, "app"));
     return c.json(answer, 200, { "cache-control": "no-store" });
   });
 
@@ -195,24 +315,31 @@ export function createApp(deps: Dependencies) {
   // and unknown, so a link always lands on a page rather than an error body.
   // The index, Product and Channel pages (docs/design.md#site-pages). The index and Product pages
   // can be turned off in config; Channel pages stay reachable by link.
-  const sitePage = async (c: Context<{ Bindings: Env }>, page: { status: number; html: string }) =>
+  // A page that may differ by viewer is kept by no shared cache once someone is signed in, and an
+  // ended session's cookie is cleared.
+  const sitePage = async (c: Context<{ Bindings: Env }>, viewer: Viewer, page: { status: number; html: string }) =>
     c.html(page.html, page.status as 200 | 403 | 404, {
-      "cache-control": "public, max-age=60",
-      "content-security-policy": await pageContentSecurityPolicy(),
-      "referrer-policy": "no-referrer",
-      "x-content-type-options": "nosniff",
-      "x-robots-tag": "noindex",
+      ...pageHeaders(await pageContentSecurityPolicy(), viewer.session !== undefined || page.status === 403),
+      ...(viewer.sessionEnded ? { "set-cookie": cookie(SESSION_COOKIE, "", { path: "/", maxAge: 0 }) } : {}),
     });
-  const notFound = (c: Context<{ Bindings: Env }>) => sitePage(c, renderChannelPage({ kind: "not_found" }, { baseUrl: config.url }));
+  const renderContext = (c: Context<{ Bindings: Env }>, viewer: Viewer) => ({ baseUrl: config.url, viewer: pageViewer(c, viewer) });
+  const fresh = (c: Context<{ Bindings: Env }>) => ({ fresh: c.req.query("retry") === "1" });
+  const notFound = async (c: Context<{ Bindings: Env }>) => {
+    const viewer = await viewerOf(c, "web");
+    return sitePage(c, viewer, renderChannelPage({ kind: "not_found" }, renderContext(c, viewer)));
+  };
 
   app.get("/", async (c) => {
     if (!indexPagesEnabled()) return notFound(c);
-    return sitePage(c, renderIndex(await loadIndex(c.env.DB), { baseUrl: config.url }));
+    const viewer = await viewerOf(c, "web");
+    return sitePage(c, viewer, renderIndex(await loadIndex(c.env.DB, viewer), renderContext(c, viewer)));
   });
 
   app.get("/p/:applicationId", async (c) => {
     if (!indexPagesEnabled()) return notFound(c);
-    return sitePage(c, renderProductPage(await loadProductPage(c.env.DB, c.req.param("applicationId")), { baseUrl: config.url }));
+    const viewer = await viewerOf(c, "web");
+    const model = await loadProductPage(c.env.DB, c.req.param("applicationId"), viewer, fresh(c));
+    return sitePage(c, viewer, renderProductPage(model, renderContext(c, viewer)));
   });
 
   app.get("/p/:applicationId/c/*", async (c) => {
@@ -226,25 +353,32 @@ export function createApp(deps: Dependencies) {
     } catch {
       return notFound(c);
     }
-    return sitePage(c, renderChannelPage(await loadChannelPage(c.env.DB, applicationId, channel), { baseUrl: config.url }));
+    const viewer = await viewerOf(c, "web");
+    const model = await loadChannelPage(c.env.DB, applicationId, channel, viewer, fresh(c));
+    return sitePage(c, viewer, renderChannelPage(model, renderContext(c, viewer)));
   });
 
   app.get("/b/:buildId", async (c) => {
-    const page = renderBuildPage(await loadBuildPage(c.env.DB, c.req.param("buildId")), {
-      baseUrl: config.url,
+    const viewer = await viewerOf(c, "web");
+    const model = await loadBuildPage(c.env.DB, c.req.param("buildId"), viewer, fresh(c));
+    const page = renderBuildPage(model, {
+      ...renderContext(c, viewer),
       // Open in App's fallback: the browser found no app to open (docs/design.md#open-in-app).
       openFailed: c.req.query("open") === "failed",
     });
-    return c.html(page.html, page.status, {
-      "cache-control": "public, max-age=60",
-      "content-security-policy": await pageContentSecurityPolicy(),
-      "referrer-policy": "no-referrer",
-      "x-content-type-options": "nosniff",
-      "x-robots-tag": "noindex",
-    });
+    // A Private product's page only reaches a signed-in Tester, whose pages no shared cache keeps.
+    return sitePage(c, viewer, page);
   });
 
-  app.on(["GET", "HEAD"], "/b/:buildId/download", (c) => serveDownload(c.env, c.req.param("buildId"), c.req.raw));
+  // A Private product's file needs its signed URL, or a browser session that can read it.
+  app.on(["GET", "HEAD"], "/b/:buildId/download", async (c) => {
+    const buildId = c.req.param("buildId");
+    return serveDownload(c.env, buildId, c.req.raw, async (product) => {
+      const setup = await setupFor(c.env);
+      if (setup && (await verifyDownloadSignature(setup.keys, buildId, new URL(c.req.url).searchParams, deps.now()))) return true;
+      return (await (await viewerOf(c, "web")).access(product)) === "granted";
+    });
+  });
 
   app.notFound((c) => c.json<ErrorBody>({ code: "not_found", message: "Not found" }, 404));
 
@@ -270,7 +404,42 @@ async function refreshComment(deps: Dependencies, env: Env, target: CommentTarge
 
 let contentSecurityPolicy: Promise<string> | undefined;
 
-/** Nothing but the page itself: inline styles, its one script by hash, and same-origin images. */
+/** The deployment's optional sign-in secrets (docs/design.md#sign-in); without them sign-in is off. */
+type AuthEnv = Env & { SESSION_ENCRYPTION_KEY?: string; GITHUB_APP_CLIENT_SECRET?: string };
+
+/** Carries a web sign-in's state and the page to return to, from /auth/sign-in to /auth/callback. */
+const SIGN_IN_COOKIE = "drop_sign_in";
+
+function cookie(name: string, value: string, options: { path: string; maxAge: number }): string {
+  return `${name}=${value}; Path=${options.path}; Max-Age=${Math.floor(options.maxAge)}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+function readCookie(header: string | undefined, name: string): string | undefined {
+  for (const part of header?.split(";") ?? []) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=") || undefined;
+  }
+  return undefined;
+}
+
+/** A path on this deployment to come back to; anything else, such as another site, becomes the index. */
+export function safeReturn(path: string | undefined): string {
+  if (!path || path.length > 2000 || !path.startsWith("/") || path.startsWith("//") || /[\s\\]/.test(path)) return "/";
+  return path;
+}
+
+/** Headers for every page: no shared cache once someone is signed in. */
+function pageHeaders(contentSecurityPolicy: string, personal: boolean): Record<string, string> {
+  return {
+    "cache-control": personal ? "private, no-store" : "public, max-age=60",
+    "content-security-policy": contentSecurityPolicy,
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-robots-tag": "noindex",
+  };
+}
+
+/** Nothing but the page itself: inline styles, its one script by hash, same-origin images, and forms that post back here. */
 function pageContentSecurityPolicy(): Promise<string> {
   contentSecurityPolicy ??= crypto.subtle.digest("SHA-256", new TextEncoder().encode(PAGE_SCRIPT)).then((digest) => {
     const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
@@ -280,7 +449,7 @@ function pageContentSecurityPolicy(): Promise<string> {
       `script-src 'sha256-${hash}'`,
       "img-src 'self' data:",
       "base-uri 'none'",
-      "form-action 'none'",
+      "form-action 'self'",
       "frame-ancestors 'none'",
     ].join("; ");
   });
@@ -359,6 +528,11 @@ export async function runScheduled(deps: Dependencies, env: Env): Promise<void> 
   };
 
   await attempt(async () => {
+    const ended = await deleteExpiredSessions(env.DB, deps.now());
+    if (ended > 0) console.log(`Sign-in: ${ended} expired sessions deleted.`);
+  });
+
+  await attempt(async () => {
     const result = await applyRetention(env.DB, env.BUILDS, deps.now());
     if (result.expiredBuilds.length > 0 || result.abandonedUploads > 0 || result.deletedObjects > 0) {
       console.log(
@@ -424,6 +598,10 @@ const productionDependencies: Dependencies = {
       bucket: env.R2_BUCKET_NAME,
     }),
   github: deploymentGitHubApp,
+  oauth: (env) =>
+    lock.app?.clientId
+      ? createGitHubOAuth({ clientId: lock.app.clientId, clientSecret: (env as AuthEnv).GITHUB_APP_CLIENT_SECRET, now: Date.now })
+      : undefined,
   now: Date.now,
 };
 

@@ -15,6 +15,8 @@ export function pageBuild(overrides: Partial<PageBuild> = {}): PageBuild {
     versionName: "2.8.0",
     versionCode: 4127,
     repository: "your-org/trailhead",
+    isPrivate: false,
+    downloadPath: `/b/${overrides.id ?? "k7Qm2xPa"}/download`,
     channel: { name: "pr/142", pullRequest: 142, endedAt: null },
     runId: 11384729304,
     runNumber: 1876,
@@ -211,11 +213,40 @@ describe("the Build page", () => {
     expect(noDefault.html).toContain("Trailhead has no default Channel yet, so there is no newer Build to offer.");
   });
 
-  it("gives private and unknown Builds a minimal page that reveals nothing", () => {
-    const privatePage = render({ kind: "private" });
-    expect(privatePage.status).toBe(403);
-    expect(privatePage.html).toContain("This Build needs sign-in");
-    expect(privatePage.html).not.toContain("og:");
+  it("asks for sign-in on a Private product's Build, revealing nothing about it", () => {
+    const viewer = { login: null, signInAvailable: true, path: "/b/k7Qm2xPa" };
+    const page = renderBuildPage({ kind: "sign_in" }, { ...CTX, viewer });
+    expect(page.status).toBe(403);
+    expect(page.html).toContain("Sign in to see this Build");
+    expect(page.html).toContain('href="/auth/sign-in?return=%2Fb%2Fk7Qm2xPa"');
+    expect(page.html).not.toContain("og:");
+    expect(page.html).not.toContain("Trailhead");
+    const unavailable = renderBuildPage({ kind: "sign_in" }, { ...CTX, viewer: { ...viewer, signInAvailable: false } });
+    expect(unavailable.html).toContain("hasn’t set up sign-in yet");
+    expect(unavailable.html).not.toContain("/auth/sign-in");
+  });
+
+  it("tells a signed-in Tester without access, and offers Try again and Sign out", () => {
+    const page = renderBuildPage({ kind: "no_access" }, { ...CTX, viewer: { login: "octocat", signInAvailable: true, path: "/b/k7Qm2xPa" } });
+    expect(page.status).toBe(403);
+    expect(page.html).toContain("Your account can’t see this Build");
+    expect(page.html).toContain("@octocat");
+    expect(page.html).toContain('href="/b/k7Qm2xPa?retry=1"');
+    expect(page.html).toContain('action="/auth/sign-out"');
+  });
+
+  it("shows the account and a Private chip on a Private product's Build", () => {
+    const build = pageBuild({ isPrivate: true, downloadPath: "/b/k7Qm2xPa/download?expires=1&sig=abc" });
+    const page = renderBuildPage(
+      { kind: "available", build, newer: null, kept: { kind: "while_newest" } },
+      { ...CTX, viewer: { login: "octocat", signInAvailable: true, path: "/b/k7Qm2xPa" } },
+    );
+    expect(page.html).toContain("Signed in as <span class=\"mono\">@octocat</span>");
+    expect(page.html).toContain('class="chip private"');
+    expect(page.html).toContain('href="/b/k7Qm2xPa/download?expires=1&amp;sig=abc"');
+  });
+
+  it("gives unknown Builds a minimal page that reveals nothing", () => {
     const missing = render({ kind: "not_found" });
     expect(missing.status).toBe(404);
     expect(missing.html).toContain("There is no Build at this address.");

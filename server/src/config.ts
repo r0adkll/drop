@@ -23,6 +23,8 @@ export interface Webhook {
   format: "slack" | "discord" | "json";
   products?: ApplicationId[];
   channels?: string[];
+  /** true also announces Private products' Builds (docs/design.md#sign-in). */
+  includePrivate?: boolean;
 }
 
 export interface Retention {

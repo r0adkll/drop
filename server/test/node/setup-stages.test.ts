@@ -3,7 +3,7 @@ import type { CreatedApp, ProcessResult } from "../../scripts/github-app.ts";
 import type { LockFile } from "../../scripts/lock.ts";
 import {
   appStage, ciStage, cloudflareAccountStage, cloudflareTokenWorks, databaseStage, finishStage, firstDeployStage, githubRepositoryOf, jsonFrom,
-  ownersStage, parseWhoami, r2CredentialsWork, runSetup, storageStage, type SetupContext, type Stage,
+  ownersStage, parseWhoami, r2CredentialsWork, runSetup, signInStage, storageStage, type SetupContext, type Stage,
 } from "../../scripts/setup-stages.ts";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
@@ -232,6 +232,40 @@ describe("Owners stage", () => {
     const run = harness({ owners: ["your-org"], fetch: () => Response.json({ id: 11 }) });
     expect(await ownersStage.run(run.ctx)).toMatchObject({ status: "done", summary: "Locked your-org as 11." });
     expect(await ownersStage.run(run.ctx)).toMatchObject({ status: "unchanged" });
+  });
+});
+
+describe("Sign-in stage", () => {
+  const app = { id: 42, slug: "drop-example", clientId: "Iv1.abc" };
+  const deviceCode = (enabled: boolean) => () =>
+    Response.json(enabled ? { device_code: "d", user_code: "WDJB-MJHT" } : { error: "device_flow_disabled" });
+
+  it("generates the session key once, and asks for the callback URL on an App made before sign-in", async () => {
+    const h = harness({ lock: { owners: {}, app }, fetch: deviceCode(true) });
+    const result = await signInStage.run(h.ctx);
+    expect(h.devVars.SESSION_ENCRYPTION_KEY).toMatch(/^[\w-]{43}$/);
+    expect(h.ctx.secretsChanged).toBe(true);
+    expect(result.status).toBe("deferred");
+    expect(h.ctx.deferred.join("\n")).toContain("https://drop.example.com/auth/callback");
+
+    const again = harness({ lock: { owners: {}, app }, devVars: { SESSION_ENCRYPTION_KEY: h.devVars.SESSION_ENCRYPTION_KEY! }, fetch: deviceCode(true) });
+    expect((await signInStage.run(again.ctx)).status).toBe("unchanged");
+    expect(again.devVars.SESSION_ENCRYPTION_KEY).toBe(h.devVars.SESSION_ENCRYPTION_KEY);
+    expect(again.ctx.deferred).toEqual([]);
+  });
+
+  it("needs no callback step for an App this run created", async () => {
+    const h = harness({ lock: { owners: {}, app }, fetch: deviceCode(true) });
+    h.ctx.appCreated = true;
+    expect((await signInStage.run(h.ctx)).status).toBe("done");
+    expect(h.ctx.deferred).toEqual([]);
+  });
+
+  it("asks for Enable Device Flow while GitHub says it's off", async () => {
+    const h = harness({ lock: { owners: {}, app }, devVars: { SESSION_ENCRYPTION_KEY: "k" }, fetch: deviceCode(false) });
+    expect((await signInStage.run(h.ctx)).status).toBe("deferred");
+    expect(h.ctx.deferred.join("\n")).toContain("Enable Device Flow");
+    expect(h.ctx.deferred.join("\n")).toContain("https://github.com/settings/apps/drop-example");
   });
 });
 

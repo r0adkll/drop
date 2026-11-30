@@ -18,6 +18,7 @@ describe("the App manifest", () => {
       url: "https://drop.example.com",
       hook_attributes: { url: "https://drop.example.com/api/v1/github/webhook", active: true },
       redirect_url: "http://127.0.0.1:5000/callback",
+      callback_urls: ["https://drop.example.com/auth/callback"],
       public: true,
       default_permissions: { metadata: "read", contents: "read", pull_requests: "write" },
       default_events: ["pull_request"],

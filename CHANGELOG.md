@@ -7,6 +7,22 @@ notes.
 
 ## [Unreleased]
 
+### Added
+
+- Server: Private products are open to Testers who sign in with GitHub and can read their
+  repository (ADR 0020). Their Build, Product and Channel pages ask for sign-in and show signed-in
+  Testers who they are, the index lists the Private products they can read, and their downloads use
+  URLs signed for an hour. Apps sign in through `POST /api/v1/sign-in`, which runs GitHub's device
+  flow for them, and send their session with the Update check, which answers `403 no_access` for
+  an account that can't read the repository. Deploying runs a migration that adds the session
+  tables.
+- Deployment: `./drop setup` generates the new `SESSION_ENCRYPTION_KEY` secret and checks the
+  GitHub App's *Enable Device Flow* setting. An App created before this release also needs
+  `<url>/auth/callback` added as a Callback URL in its settings; setup lists both steps. Until
+  then, Private products stay closed and their pages say sign-in isn't set up.
+- Deployment: a webhook announces Private products' Builds when its config sets
+  `"includePrivate": true`.
+
 ## [0.7.0] - 2026-11-30
 
 ### Added

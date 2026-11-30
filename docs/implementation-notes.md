@@ -125,6 +125,26 @@ records how the platforms around Drop behave. Facts marked *unverified* were not
 - `GET https://api.github.com/users/<login>` returns the numeric `id` for organizations as well as
   users; unauthenticated calls are limited to 60 an hour, so setup uses `GITHUB_TOKEN` or
   `gh auth token` when it can.
+- Signing Testers in uses the App's user access tokens. Web flow: send the browser to
+  `https://github.com/login/oauth/authorize?client_id&redirect_uri&state`; the `redirect_uri` must
+  be one of the App's callback URLs, which a manifest sets with `callback_urls` and an existing App
+  only in its settings. Exchange the code at `POST https://github.com/login/oauth/access_token`
+  (`client_id`, `client_secret`, `code`, `redirect_uri`, `Accept: application/json`). A denied
+  authorisation returns to the callback with `error=access_denied`.
+- Device flow: `POST https://github.com/login/device/code` with only `client_id` (no secret, no
+  scopes for an App) answers `device_code`, `user_code`, `verification_uri`, `expires_in` (900) and
+  `interval` (5); poll the token endpoint with `grant_type=urn:ietf:params:oauth:grant-type:device_code`
+  until it stops answering `authorization_pending`. `slow_down` adds 5 seconds and sends a new
+  `interval`; the others are `access_denied`, `expired_token` and `device_flow_disabled`. The App's
+  *Enable Device Flow* checkbox isn't among the manifest's parameters, so setup can only check it
+  (*unverified* that no manifest key sets it).
+- With *Expire user authorization tokens* on (the default), user tokens last 8 hours
+  (`expires_in`) and come with a refresh token for 6 months (`refresh_token_expires_in`); refreshing
+  (`grant_type=refresh_token`, with the client secret) returns a new pair and retires the old.
+- A user token sees only repositories both the user and the App can access. Drop asks
+  `GET /repositories/{id}` with it: 200 means they can read it, 404 that they can't or it is outside
+  the App's installations, and 401 that the token was revoked (*unverified*: the 404 for a private
+  repository the user can read but the App isn't installed on).
 - Pull request comments show images through GitHub's image proxy, so the QR code in a comment has
   to be an image URL the Worker serves for each Build. SVG should work; switch to PNG if the proxy
   rejects it (*unverified*).

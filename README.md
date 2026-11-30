@@ -66,6 +66,13 @@ Node.js 24 or later, git, and the [GitHub CLI](https://cli.github.com) signed in
    its repositories or only some in GitHub's settings. Changing that choice needs no redeploy.
 6. **Add the upload Action** to those repositories' workflows, as below.
 
+A private repository's Builds are a Private product: Testers sign in with GitHub on its Build pages,
+and its apps sign in with a code they enter on github.com, and only people who can read the
+repository get in ([ADR 0020](docs/adr/0020-drop-holds-testers-github-tokens.md)). Setup generates
+the `SESSION_ENCRYPTION_KEY` secret this needs and checks the GitHub App's settings; if it lists
+steps for the App (ticking *Enable Device Flow*, or adding the callback URL to an App made by an
+older release), Private products stay closed until they're done.
+
 A workflow in one of those repositories uploads with the Drop Action. Its only setup is permission to
 request a GitHub OIDC token; there are no secrets to store:
 

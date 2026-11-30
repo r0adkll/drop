@@ -76,14 +76,14 @@ describe("GET /b/{buildId}", () => {
     expect(html).toContain(`href="/b/${main.id}">Open its Build page</a>`);
   });
 
-  it("serves a Private product's Build only as a sign-in placeholder", async () => {
+  it("asks for sign-in on a Private product's Build, saying nothing about it", async () => {
     const { app } = await createTestApp();
     const build = await seedBuild();
     await env.DB.prepare("UPDATE products SET repository_visibility = 'private' WHERE application_id = ?").bind(build.applicationId).run();
     const response = await app.request(`/b/${build.id}`, {}, env);
     expect(response.status).toBe(403);
     const html = await response.text();
-    expect(html).toContain("This Build needs sign-in");
+    expect(html).toContain("Sign in to see this Build");
     expect(html).not.toContain("Trailhead");
   });
 
