@@ -7,6 +7,14 @@ notes.
 
 ## [Unreleased]
 
+### Added
+
+- Godot plugin: Godot games (4.5 or later) exported for Android can update themselves. Each release
+  attaches the Drop addon as `drop-godot-addon-<version>.zip`. It adds the SDK and a Stamp to the
+  Android export presets that enable Drop, and gives GDScript the `Drop` autoload, with `check()`,
+  the download and install state, and `show_update_sheet()` (ADR 0019). The new
+  `com.r0adkll.drop:drop-godot` artifact is the addon's Android half.
+
 ### Changed
 
 - SDK: works with apps built with AGP 8.6 and compileSdk 35 or later. It now depends on Compose UI

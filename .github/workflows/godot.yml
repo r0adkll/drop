@@ -1,0 +1,136 @@
+name: Godot
+
+# Exports the Godot sample (godot/) with the addon and the SDK built from the same commit, checks
+# that only the preset enabling Drop gets it, and uploads the sample to a deployment
+# (docs/design.md#godot-plugin).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - android/**
+      - godot/**
+      - server/openapi.yaml
+      - .github/workflows/godot.yml
+  pull_request:
+    paths:
+      - android/**
+      - godot/**
+      - server/openapi.yaml
+      - .github/workflows/godot.yml
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: 4.7.2
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          # Godot's Android build template wants 17; Drop's own build uses 21.
+          java-version: |
+            17
+            21
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Check the addon's version matches the SDK's
+        run: |
+          sdk="$(sed -n 's/^VERSION_NAME=//p' android/gradle.properties)"
+          addon="$(sed -n 's/^version="\(.*\)"$/\1/p' godot/addons/drop/plugin.cfg)"
+          [ "$sdk" = "$addon" ] || { echo "::error::godot/addons/drop/plugin.cfg says $addon, android/gradle.properties $sdk."; exit 1; }
+
+      - name: Build the SDK into Maven Local
+        working-directory: android
+        # A version no remote repository has, so the export can't pick up a published snapshot.
+        run: ./gradlew --no-configuration-cache -PVERSION_NAME=0.0.0-local :drop-godot:testDebugUnitTest :drop-core:publishToMavenLocal :drop-android:publishToMavenLocal :drop-ui:publishToMavenLocal :drop-godot:publishToMavenLocal
+
+      - uses: actions/cache@v4
+        id: godot-cache
+        with:
+          path: ~/godot
+          key: godot-${{ env.GODOT_VERSION }}
+      - name: Download Godot and its Android templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot && cd ~/godot
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -fsSLo godot.zip "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q godot.zip && rm godot.zip && mv Godot_v*_linux.x86_64 godot
+          curl -fsSLo templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -jq templates.tpz templates/android_debug.apk templates/android_release.apk templates/android_source.zip templates/version.txt -d templates
+          rm templates.tpz
+      - name: Set up Godot
+        run: |
+          templates="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$templates" "$HOME/.config/godot"
+          cp ~/godot/templates/* "$templates/"
+          # Godot reads the JDK and Android SDK only from its editor settings.
+          cat > "$HOME/.config/godot/editor_settings-${GODOT_VERSION%.*}.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME_17_X64"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          EOF
+          echo "$HOME/godot" >> "$GITHUB_PATH"
+
+      - name: Test the Stamp
+        # Godot doesn't quit when a test script fails to compile.
+        run: timeout 300 godot --headless --path godot --script res://tests/stamp_test.gd
+
+      - name: Export
+        working-directory: godot
+        env:
+          DROP_SDK_VERSION: 0.0.0-local
+          DROP_SERVER: ${{ vars.DROP_SERVER }}
+          # The sample's committed key, so every export can update every other (ADR 0006).
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/android/sample/sample.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: sample
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          if [ -n "$DROP_SERVER" ]; then
+            sed -i "s#^drop/server_url=.*#drop/server_url=\"$DROP_SERVER\"#" export_presets.cfg
+          fi
+          mkdir -p build
+          timeout 1200 godot --headless --install-android-build-template --export-debug Android build/drop-sample.apk
+          timeout 1200 godot --headless --export-debug "Android Store" build/drop-sample-store.apk
+          ls build/drop-sample.apk build/drop-sample-store.apk
+
+      - name: Check only the Drop preset asks to install packages
+        working-directory: godot/build
+        run: |
+          aapt2="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/aapt2"
+          "$aapt2" dump permissions drop-sample.apk | grep -q REQUEST_INSTALL_PACKAGES
+          "$aapt2" dump xmltree drop-sample.apk --file AndroidManifest.xml | grep -q org.godotengine.plugin.v2.DropAndroid
+          ! "$aapt2" dump permissions drop-sample-store.apk | grep -q REQUEST_INSTALL_PACKAGES
+          ! "$aapt2" dump xmltree drop-sample-store.apk --file AndroidManifest.xml | grep -q com.r0adkll.drop.SERVER_URL
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: godot-sample-apk
+          path: godot/build/drop-sample.apk
+
+  # Dogfoods Drop: uploads the Godot sample to the deployment named by the DROP_SERVER repository
+  # variable. Skipped without one, and for forks, which can't get an OIDC token.
+  upload-sample:
+    needs: export
+    if: vars.DROP_SERVER != '' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: godot-sample-apk
+      - uses: ./action
+        with:
+          server: ${{ vars.DROP_SERVER }}
+          apk: drop-sample.apk

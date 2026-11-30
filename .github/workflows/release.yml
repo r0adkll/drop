@@ -2,8 +2,8 @@ name: Release
 
 # A version tag (scripts/release pushes it) publishes the SDK to Maven Central and the Gradle plugin
 # to Maven Central and the Gradle Plugin Portal at that version, creates the GitHub Release from
-# CHANGELOG.md, and moves the major tag (v0) that workflows pin the Actions by
-# (docs/design.md#releases).
+# CHANGELOG.md with the Godot addon attached, and moves the major tag (v0) that workflows pin the
+# Actions by (docs/design.md#releases).
 
 on:
   push:
@@ -54,6 +54,8 @@ jobs:
           :drop-android:assembleRelease
           :drop-noop:assembleRelease
           :drop-ui:assembleRelease
+          :drop-godot:testDebugUnitTest
+          :drop-godot:assembleRelease
           && ./scripts/check-noop-api.sh
 
       - name: Publish to Maven Central and the Gradle Plugin Portal
@@ -72,10 +74,23 @@ jobs:
           :plugin:publishAndReleaseToMavenCentral
           :plugin:publishPlugins
 
+      - name: Package the Godot addon
+        # addons/drop at the release's version, so it adds com.r0adkll.drop:drop-godot at that version.
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          mkdir -p "$RUNNER_TEMP/addon/addons"
+          cp -R godot/addons/drop "$RUNNER_TEMP/addon/addons/drop"
+          cp LICENSE "$RUNNER_TEMP/addon/addons/drop/LICENSE"
+          sed -i "s/^version=.*/version=\"$version\"/" "$RUNNER_TEMP/addon/addons/drop/plugin.cfg"
+          (cd "$RUNNER_TEMP/addon" && zip -qr "$RUNNER_TEMP/drop-godot-addon-$version.zip" addons)
+
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --title "Drop ${{ steps.version.outputs.version }}" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+        run: >
+          gh release create "$GITHUB_REF_NAME" --title "Drop ${{ steps.version.outputs.version }}"
+          --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+          "$RUNNER_TEMP/drop-godot-addon-${{ steps.version.outputs.version }}.zip"
 
       - name: Move the major tag
         run: |

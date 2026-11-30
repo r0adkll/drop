@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# Releases Drop: turns CHANGELOG.md's Unreleased section into <version>, moves the SDK's snapshot
-# version on, commits, tags v<version> and pushes. The tag starts .github/workflows/release.yml,
-# which publishes the SDK and Gradle plugin and creates the GitHub Release (docs/design.md#releases).
+# Releases Drop: turns CHANGELOG.md's Unreleased section into <version>, moves the SDK's and the
+# Godot addon's snapshot version on, commits, tags v<version> and pushes. The tag starts
+# .github/workflows/release.yml, which publishes the SDK and Gradle plugin and creates the GitHub
+# Release (docs/design.md#releases).
 #
 # Usage: scripts/release <version>     e.g. scripts/release 0.1.0
 
@@ -36,8 +37,10 @@ awk -v version="$version" -v today="$today" '
   { print }
 ' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
 sed -i.bak "s/^VERSION_NAME=.*/VERSION_NAME=$next/" android/gradle.properties && rm android/gradle.properties.bak
+# The Godot addon names the SDK version it adds; the release workflow sets the released one in its zip.
+sed -i.bak "s/^version=.*/version=\"$next\"/" godot/addons/drop/plugin.cfg && rm godot/addons/drop/plugin.cfg.bak
 
-git add CHANGELOG.md android/gradle.properties
+git add CHANGELOG.md android/gradle.properties godot/addons/drop/plugin.cfg
 git commit --quiet -m "Release $version"
 git tag -a "v$version" -m "Drop $version"
 git push --quiet origin main "v$version"

@@ -28,6 +28,8 @@ deploy/          deploy Action (composite), used by deployment repositories
 deployment/      starter files for a deployment repository, and init.sh to create one
 android/         Gradle build: SDK modules (KMP, Android target) and samples
 android/plugin/  Gradle plugin, as an included build
+android/drop-godot/  the Godot plugin's Android half (a GodotPlugin over drop-android and drop-ui)
+godot/           Godot project: the Drop addon (addons/drop) and a sample game that uses it
 docs/            design notes and ADRs; docs/assets holds Drop's icon
 ```
 
@@ -54,6 +56,44 @@ the generated client.
 
 It does not configure signing ([ADR 0006](adr/0006-signing-out-of-scope.md)) or upload Builds
 ([ADR 0005](adr/0005-uploads-through-github-action.md)).
+
+## Godot plugin
+
+([ADR 0019](adr/0019-godot-plugin-wraps-the-android-sdk.md)) A Godot game exported for Android gets
+Drop from the addon in `godot/addons/drop`, which does for an export preset what the Gradle plugin
+does for a variant:
+
+- Each Android export preset gains a *Drop* section: **Enabled** (off by default), **Server URL**,
+  and the **Channel** an export without a Stamp follows (default `main`). A preset with Drop
+  enabled gets `com.r0adkll.drop:drop-godot` at the addon's version and the SDK's settings as
+  manifest meta-data under the names `DropManifest` reads; every other preset gets nothing, so a
+  store export never asks to install packages.
+- On CI the export carries a Stamp, read from the same environment as the Gradle plugin's
+  (`GITHUB_RUN_ID`, the event, the ref, `DROP_CHANNEL`) and choosing the Channel the same way, so
+  the APK and its upload agree. A CI run whose Channel can't be told exports without a Stamp and a
+  warning.
+- Enabling Drop needs *Use Gradle Build*, since a v2 Android plugin's dependencies reach the APK only
+  through Godot's Gradle build, and *Min SDK* 26. The preset's **Enabled** option warns until both
+  are set, and the export logs an error for each.
+- `drop-godot` registers the `DropAndroid` singleton. Games call the `Drop` autoload instead, which
+  wraps it and does nothing where the singleton is absent (the editor, other platforms, presets
+  without Drop): `check()` (awaited, answering a Dictionary with a `status`), `state` and
+  `state_changed`, `show_update_sheet()`, and for a game drawing its own flow, `download()`,
+  `can_install()`, `open_install_permission()`, `asks_to_confirm_install()`, `install()` and
+  `reset()`. Updates and states reach GDScript as Dictionaries with snake_case keys, leaving out
+  absent values, since a Godot Dictionary can't hold null.
+- `show_update_sheet()` shows `drop-ui`'s Update sheet over the game's activity, unchanged; a game
+  hints at an Update its own way first.
+- Open in App and version codes from commit counts aren't offered yet.
+- `godot/` is itself a Godot project holding the addon and a sample game, which CI exports with the
+  sample's committed key and uploads like the Android sample. Each GitHub Release attaches the addon
+  as `drop-godot-addon-<version>.zip`, with `plugin.cfg` at the release's version, and `drop-godot`
+  is published with the other SDK modules. In this repository the addon is a snapshot that resolves
+  from Maven Central's snapshots, which Godot's build template lists ahead of any repository a
+  plugin adds. To export against the SDK in the checkout instead, publish it under a version no
+  remote has (`./gradlew publishToMavenLocal -PVERSION_NAME=0.0.0-local`) and export with
+  `DROP_SDK_VERSION=0.0.0-local`, which makes the addon use that version from Maven Local; CI does
+  this.
 
 ## Channels
 
@@ -365,17 +405,19 @@ Agreed from the mockups on the [notifications canvas](https://claude.ai/artifact
 
 The SDK is published to Maven Central under `com.r0adkll.drop` with gradle-maven-publish-plugin,
 the Gradle plugin to the Gradle Plugin Portal as `com.r0adkll.drop` (and to Maven Central, which
-snapshots need), and the upload and deploy Actions are used from their repository paths
-(`r0adkll/drop/action@v0`, `r0adkll/drop/deploy@v0`). All four share one version and are released
+snapshots need), the upload and deploy Actions are used from their repository paths
+(`r0adkll/drop/action@v0`, `r0adkll/drop/deploy@v0`), and the Godot addon is attached to each
+GitHub Release ([Godot plugin](#godot-plugin)). All five share one version and are released
 together. A Deployment runs the release its deploy workflow pins
 ([ADR 0016](adr/0016-config-only-deployment-repositories.md)).
 
 - Versions start at 0.1.0; 1.0 waits until milestone 2's API has settled. `VERSION_NAME` in
-  `android/gradle.properties` is the next release as a `-SNAPSHOT`.
+  `android/gradle.properties` is the next release as a `-SNAPSHOT`, and so is the addon's
+  `plugin.cfg` version, which CI checks.
 - `scripts/release <version>` turns `CHANGELOG.md`'s Unreleased section into the version, moves
-  `VERSION_NAME` to the next minor snapshot, and pushes a `v<version>` tag. The tag's workflow
-  (`release.yml`) checks, publishes, creates the GitHub Release with that section as its notes,
-  and moves the major tag (`v0`).
+  `VERSION_NAME` and the addon's version to the next minor snapshot, and pushes a `v<version>`
+  tag. The tag's workflow (`release.yml`) checks, publishes, creates the GitHub Release with that
+  section as its notes and the addon's zip attached, and moves the major tag (`v0`).
 - Every push to main that touches `android/` publishes snapshots to Maven Central's snapshot
   repository, the plugin included through its marker artifact.
 - `scripts/publishing-credentials` walks the maintainer through the Central Portal token, the GPG

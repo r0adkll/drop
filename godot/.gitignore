@@ -1,0 +1,4 @@
+# Godot's cache, and the Android build template it installs for Gradle builds.
+.godot/
+android/
+build/

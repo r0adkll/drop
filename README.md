@@ -21,6 +21,7 @@ Android only. iOS is deferred to a later iteration; desktop platforms are out of
 | Update API | Answers "is there a newer build on my channel?" for an installed app |
 | SDK | Kotlin Multiplatform modules (Android target only) an app adds to its internal builds to check for, download and install updates ([ADR 0012](docs/adr/0012-kmp-sdk-android-only.md)) |
 | Gradle plugin | Adds the SDK to internal variants, generates its configuration and stamps each build with its channel and CI run ([ADR 0013](docs/adr/0013-stamped-build-identity.md)) |
+| Godot plugin | A Godot addon that adds the SDK to the Android export presets you choose, stamps them, and gives GDScript the Update check and the Update sheet ([ADR 0019](docs/adr/0019-godot-plugin-wraps-the-android-sdk.md)) |
 
 Each deployment of Drop accepts uploads only from the GitHub accounts its config lists, and
 within them only from the repositories they install the deployment's GitHub App on; anyone can
@@ -269,6 +270,54 @@ version code to the first-parent commit count, which only grows and never puts a
 Build above the main Build its merge produces (CI needs `fetch-depth: 0`).
 
 The [sample app](android/sample) shows the whole loop, and its CI uploads it to a deployment.
+
+## Adding Drop to a Godot game
+
+A Godot game exported for Android updates itself the same way, through the Drop addon. It needs
+Godot 4.5 or later; Drop is tested with 4.7.
+
+1. **Install the addon.** Download `drop-godot-addon-<version>.zip` from a
+   [Drop release](https://github.com/r0adkll/drop/releases), unzip it into your project so that
+   `addons/drop/plugin.cfg` exists, and enable **Drop** under *Project Settings › Plugins*. That adds
+   the `Drop` autoload.
+2. **Enable it in the presets you distribute through Drop.** In *Project › Export*, on each such
+   Android preset, turn on *Gradle Build › Use Gradle Build*, set *Gradle Build › Min SDK* to 26 or
+   higher, and under *Drop* turn on **Enabled** and set **Server URL** to your deployment, such as
+   `https://drop.example.com`. Install the Android build template when Godot asks. Presets without
+   Drop, such as the one you send to Google Play, get no SDK and no permission to install apps, and
+   every `Drop` call in them does nothing.
+3. **Sign every export with one internal key**, as for any app (above). Point the preset's keystore
+   at it, or on CI pass it through `GODOT_ANDROID_KEYSTORE_DEBUG_PATH`, `_USER` and `_PASSWORD` (or
+   the `RELEASE` equivalents).
+4. **Check, and show the Update sheet** when the player acts:
+
+   ```gdscript
+   func _ready() -> void:
+       var result := await Drop.check()
+       if result.status in ["available", "channel_ended", "reinstall_required"]:
+           update_badge.show()
+
+   func _on_update_badge_pressed() -> void:
+       Drop.show_update_sheet()
+   ```
+
+   `Drop.state` and its `state_changed` signal follow a download through to install, and survive the
+   game being closed. `Drop.download()`, `can_install()`, `open_install_permission()` and `install()`
+   let you draw the whole flow yourself; [`drop.gd`](godot/addons/drop/drop.gd) documents every
+   result and state.
+
+Export on CI headless and upload the APK with the Drop Action. The export stamps itself from the same
+environment as the upload, so a job-level `DROP_CHANNEL` names the Channel once for both:
+
+```yaml
+      - run: godot --headless --install-android-build-template --export-debug Android build/game.apk
+      - uses: r0adkll/drop/action@v0
+        with:
+          server: https://drop.example.com
+          apk: build/game.apk
+```
+
+[`godot/`](godot) is a sample project with the addon, and its CI uploads it to a deployment.
 
 There is no tester-side app for now: testers install from build pages and apps update themselves
 through the SDK ([ADR 0011](docs/adr/0011-no-tester-app-in-first-milestone.md)). Milestones,
