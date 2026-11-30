@@ -13,6 +13,11 @@ notes.
   1.11, Activity 1.10 and Ktor 3.5 at minimum, and its AARs no longer require compileSdk 37. Apps on
   newer versions keep their own.
 
+### Fixed
+
+- SDK: `activity.showDropUpdateSheet(drop)` works from a module built without the Compose compiler,
+  such as a View-based app's. It used to fail with `NoSuchMethodError`.
+
 ## [0.6.0] - 2026-10-25
 
 ### Added

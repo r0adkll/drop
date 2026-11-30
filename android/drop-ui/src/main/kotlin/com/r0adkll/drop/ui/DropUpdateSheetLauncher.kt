@@ -15,6 +15,18 @@ import androidx.compose.ui.platform.LocalContext
 import com.r0adkll.drop.Drop
 
 /**
+ * Shows the Update sheet from a View-based activity with Material 3's colours (dynamic colour on
+ * Android 12 and later).
+ *
+ * Its own overload, rather than [theme]'s default, so that a module built without the Compose
+ * compiler can call it: the compiler changes a composable parameter's JVM type, and a caller
+ * compiled without it would link to a method that doesn't exist.
+ */
+public fun ComponentActivity.showDropUpdateSheet(drop: Drop) {
+  showDropUpdateSheet(drop) { content -> DefaultTheme(content) }
+}
+
+/**
  * Shows the Update sheet from a View-based activity: the same composable, hosted in a ComposeView
  * that removes itself when the sheet is dismissed. Without a Compose theme of its own, the sheet
  * uses Material 3's colours (dynamic colour on Android 12 and later) unless [theme] wraps it.
