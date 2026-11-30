@@ -6,3 +6,6 @@ check; Drop keeps rechecking that the Tester can still read the repository. A Pr
 into the APK from a CI secret would have needed no sign-in, but then anyone holding the APK could
 fetch every newer Build, so "private" would mean "has the APK" rather than "can read the
 repository".
+
+Drop runs the device flow on the app's behalf and keeps the GitHub tokens itself, so the app holds
+only its Drop token ([ADR 0020](0020-drop-holds-testers-github-tokens.md)).

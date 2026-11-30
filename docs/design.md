@@ -11,7 +11,7 @@ Decisions too small for an ADR. Vocabulary is defined in [`CONTEXT.md`](../CONTE
 
 Deferred: a tester-side updater (Obtainium or a native Tester app), iOS, in-app feedback.
 
-Open until milestone 2 starts: how Testers sign in on Build pages and how web sessions are kept.
+Milestone 2's sign-in is described under [Sign-in](#sign-in); its screens are still to be designed.
 
 Every user-facing surface (the Build page and its expired state, the pull request comment, the
 Update sheet, the Slack and Discord messages) goes through a design iteration and is agreed before
@@ -165,6 +165,36 @@ one (see [implementation notes](implementation-notes.md#cloudflare)); the SDK ch
 again before installing. Pull requests from forks get no OIDC token, so they cannot upload. The
 Cloudflare account and the Worker secrets are the deployment's other trust boundary: whoever can
 deploy the Worker can change these rules.
+
+## Sign-in
+
+Milestone 2. Testers of a Private product sign in with GitHub through the deployment's GitHub App
+([ADR 0003](adr/0003-github-only-identity.md), [ADR 0010](adr/0010-github-app-for-access.md),
+[ADR 0020](adr/0020-drop-holds-testers-github-tokens.md)).
+
+- **Sessions.** One D1 table holds both kinds: a web session behind an HttpOnly, Secure,
+  SameSite=Lax cookie holding only a random ID (30 days), and an app session whose random bearer
+  token the SDK stores. Each row has the GitHub user's ID and login and their user access and
+  refresh tokens, encrypted with the Worker secret `SESSION_ENCRYPTION_KEY`. Signing out deletes the
+  row, and the hourly job deletes expired ones.
+- **On the web**, signing in runs the App's OAuth web flow and returns to the page it started from.
+- **In an app**, Drop brokers GitHub's device flow ([ADR 0014](adr/0014-sdk-device-flow-sign-in.md)):
+  the SDK asks Drop to start, shows the code and GitHub's verification page, and polls Drop, which
+  polls GitHub and answers with the app session's token once the Tester has approved. The App needs
+  *Enable Device Flow* ticked in its settings, which setup asks for since a manifest can't set it.
+- **Access** to a Private product is whether the session's GitHub user can read its repository,
+  asked of GitHub with their user token and kept per session and repository for 10 minutes. GitHub
+  user tokens last 8 hours and are refreshed with the refresh token; a session whose refresh fails
+  ends.
+- **Downloads.** A Private product's Install, Download APK and the Update's `downloadUrl` are URLs
+  signed with an HMAC over the Build ID and an expiry an hour out, minted only after the access
+  check, so `DownloadManager` resumes them without a session. Public products keep their plain
+  `/download`.
+- **Site pages.** Signed in, a Tester sees the Private products they can read beside the Public ones,
+  marked Private, and their Product and Channel pages work. Signed out, nothing about them shows.
+- **Messages.** Pull request and commit comments, which only readers of the repository can see,
+  announce Private products' Builds as they do Public ones. A webhook announces them only when its
+  config says `"includePrivate": true`.
 
 ## Build pages
 
