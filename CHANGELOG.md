@@ -7,6 +7,8 @@ notes.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
 ### Added
 
 - Server: Private products are open to Testers who sign in with GitHub and can read their
