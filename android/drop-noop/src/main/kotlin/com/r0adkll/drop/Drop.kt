@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -20,6 +22,14 @@ public class Drop(context: Context, config: DropConfig) {
   private val packageName = context.packageName
 
   public val state: StateFlow<DropState> = MutableStateFlow<DropState>(DropState.Idle).asStateFlow()
+
+  /** Never signed in: store builds don't sign in to Drop. */
+  public val signedInAs: StateFlow<String?> = MutableStateFlow<String?>(null).asStateFlow()
+
+  /** Store builds can't sign in to Drop. */
+  public fun signIn(): Flow<SignInState> = flowOf(SignInState.Unavailable)
+
+  public suspend fun signOut() {}
 
   /** Always up to date: store builds update through the store. */
   public suspend fun check(): UpdateCheckResult = UpdateCheckResult.UpToDate

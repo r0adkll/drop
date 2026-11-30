@@ -15,8 +15,10 @@ public sealed interface DropState {
   public data class UpdateAvailable(val update: Update, val result: UpdateCheckResult) : DropState
 
   /**
-   * The Build opened with Open in App can't be installed: [result] is
-   * [UpdateCheckResult.AlreadyInstalled] or [UpdateCheckResult.BuildExpired].
+   * The last check found nothing that can be installed yet: [result] is
+   * [UpdateCheckResult.AlreadyInstalled] or [UpdateCheckResult.BuildExpired] for a Build opened with
+   * Open in App, or [UpdateCheckResult.SignInRequired] or [UpdateCheckResult.NoAccess] for a Private
+   * product, which the Update sheet signs the Tester in to.
    */
   public data class NotInstallable(val result: UpdateCheckResult) : DropState
 

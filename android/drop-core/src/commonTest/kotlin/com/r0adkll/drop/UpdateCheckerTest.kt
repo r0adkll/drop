@@ -82,7 +82,26 @@ class UpdateCheckerTest {
     assertEquals(UpdateCheckResult.UpToDate, checker(body = """{"status":"up_to_date"}""").check(installed))
     assertEquals(UpdateCheckResult.UnknownProduct, checker(HttpStatusCode.NotFound, """{"code":"product_not_found","message":"x"}""").check(installed))
     assertEquals(UpdateCheckResult.SignInRequired, checker(HttpStatusCode.Forbidden, """{"code":"sign_in_required","message":"x"}""").check(installed))
+    assertEquals(UpdateCheckResult.NoAccess, checker(HttpStatusCode.Forbidden, """{"code":"no_access","message":"x"}""").check(installed))
     assertIs<UpdateCheckResult.Failed>(checker(HttpStatusCode.InternalServerError, """{"code":"internal","message":"x"}""").check(installed))
+  }
+
+  @Test
+  fun sendsTheAppSessionOnlyWhenThereIsOne() = runTest {
+    val seen = mutableListOf<String?>()
+    var token: String? = null
+    val checker = UpdateChecker(
+      serverUrl = "https://drop.example.com",
+      httpClientEngine = MockEngine { request ->
+        seen += request.headers[HttpHeaders.Authorization]
+        respond("""{"status":"up_to_date"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+      },
+      sessionToken = { token },
+    )
+    checker.check(installed)
+    token = "session-1"
+    checker.check(installed, "Rt4wN8cZ")
+    assertEquals(listOf(null, "Bearer session-1"), seen)
   }
 
   @Test

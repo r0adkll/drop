@@ -48,6 +48,7 @@ public class DropGodotPlugin(godot: Godot) : GodotPlugin(godot) {
   override fun getPluginSignals(): Set<SignalInfo> = setOf(
     SignalInfo(CHECK_FINISHED, String::class.java, Dictionary::class.java),
     SignalInfo(STATE_CHANGED, Dictionary::class.java),
+    SignalInfo(SIGN_IN_CHANGED, String::class.java),
   )
 
   override fun onGodotMainLoopStarted() {
@@ -57,6 +58,10 @@ public class DropGodotPlugin(godot: Godot) : GodotPlugin(godot) {
         state.update?.let { offered[it.buildId] = it }
         emitSignal(STATE_CHANGED, state.toGodot())
       }
+    }
+    scope.launch {
+      // The login, or "" once signed out (docs/design.md#sign-in).
+      drop.signedInAs.collect { login -> emitSignal(SIGN_IN_CHANGED, login.orEmpty()) }
     }
   }
 
@@ -116,6 +121,17 @@ public class DropGodotPlugin(godot: Godot) : GodotPlugin(godot) {
     drop?.reset()
   }
 
+  /** The GitHub login the game is signed in to Drop as, for a Private product, or "". */
+  @UsedByGodot
+  public fun signedInAs(): String = drop?.signedInAs?.value.orEmpty()
+
+  /** Signs out of Drop, ending the session on the server too; `sign_in_changed` follows. */
+  @UsedByGodot
+  public fun signOut() {
+    val drop = drop ?: return
+    scope.launch { drop.signOut() }
+  }
+
   /** Shows the Update sheet over the game; false when there is no activity to show it in. */
   @UsedByGodot
   public fun showUpdateSheet(): Boolean {
@@ -135,6 +151,7 @@ public class DropGodotPlugin(godot: Godot) : GodotPlugin(godot) {
     const val NAME = "DropAndroid"
     const val CHECK_FINISHED = "check_finished"
     const val STATE_CHANGED = "state_changed"
+    const val SIGN_IN_CHANGED = "sign_in_changed"
 
     /** One Drop per process, as the SDK asks, though Godot makes a plugin per activity. */
     @Volatile private var instance: Drop? = null

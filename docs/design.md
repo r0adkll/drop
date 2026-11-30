@@ -82,6 +82,9 @@ does for a variant:
   `can_install()`, `open_install_permission()`, `asks_to_confirm_install()`, `install()` and
   `reset()`. Updates and states reach GDScript as Dictionaries with snake_case keys, leaving out
   absent values, since a Godot Dictionary can't hold null.
+- A private game's check answers `sign_in_required` or `no_access`, and `show_update_sheet()` signs
+  the player in. `signed_in_as()` is the GitHub login (or `""`), `sign_out()` signs out, and
+  `sign_in_changed(login)` is emitted on either ([Sign-in](#sign-in)).
 - `show_update_sheet()` shows `drop-ui`'s Update sheet over the game's activity, unchanged; a game
   hints at an Update its own way first.
 - Open in App and version codes from commit counts aren't offered yet.
@@ -342,7 +345,8 @@ product ([Sign-in](#sign-in)). It is never cached.
 - The app declares the intent filter for its own link, reads the Build ID and calls
   `drop.check(buildId)`. The SDK sends it to `GET /api/v1/builds/{buildId}/update` with the same
   installed-Build parameters as the Update check. A Build of another Product or Form factor answers
-  `404 build_not_found`, like an unknown ID, and a Private product's `403 sign_in_required`.
+  `404 build_not_found`, like an unknown ID, and a Private product's `403 sign_in_required` or
+  `403 no_access`, as the Update check does.
 - The answer is, in this order: `installed` (the installed Build's own run), `expired` (deleted;
   `expired` says when), `reinstall_required` (a different Signer or a lower version code),
   `update` (newer on the installed Build's own Channel, as an Update check would offer it), or
@@ -375,6 +379,15 @@ product ([Sign-in](#sign-in)). It is never cached.
 - One `state: StateFlow` (idle, Update available, downloading with progress, ready to install,
   installing, failed) is shared by the app and the Update sheet, so the app's own hints and the
   sheet always agree.
+- For a Private product ([Sign-in](#sign-in)), a check answers sign-in required or no access, and
+  `state` holds that result as not installable, so the app can hint and the sheet can sign in.
+  `signIn(): Flow<SignInState>` runs the device flow (starting, a code to enter with its
+  verification URL and expiry, signed in, denied, expired, unavailable, failed) and saves the
+  session in the SDK's own preferences before saying signed in; checks send it as a bearer token.
+  `signedInAs: StateFlow<String?>` is the GitHub login, and `signOut()` forgets the session and
+  deletes it on the server. A check answering sign-in required while the app holds a session
+  forgets it, since the server has ended it. `drop-noop` is never signed in, and its `signIn()`
+  answers unavailable.
 - `drop-ui` provides the Update sheet as a composable that inherits the app's `MaterialTheme`, and
   a launcher that hosts the same composable in a dialog for View-based apps.
 - Android does not let a backgrounded app open the install confirmation. When a download finishes
@@ -411,6 +424,9 @@ Agreed from the mockups on the [Update sheet canvas](https://claude.ai/artifact/
   a note before **Install** when it is on another Channel: that Updates will then come from its
   Channel until its pull request closes. The installed Build itself gets "You already have this
   Build" with **Done**, and an expired one says when it was deleted, with **Open its Build page**.
+- A check that needs sign-in, or an account without access, gets the sign-in screens agreed under
+  [Sign-in](#sign-in). Once GitHub approves, the sheet checks again and moves on to whatever that
+  finds. **Use another account** signs out first, then starts a new code.
 
 ## Pull request comments
 

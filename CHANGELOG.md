@@ -22,6 +22,12 @@ notes.
   then, Private products stay closed and their pages say sign-in isn't set up.
 - Deployment: a webhook announces Private products' Builds when its config sets
   `"includePrivate": true`.
+- SDK: apps of Private products sign in. `check()` answers `SignInRequired` or the new `NoAccess`,
+  which `state` holds as not installable; the Update sheet signs the Tester in with a code to enter
+  on GitHub and checks again. `Drop.signIn()`, `signedInAs` and `signOut()` are there for your own
+  UI. An exhaustive `when` over `UpdateCheckResult` needs a `NoAccess` branch.
+- Godot plugin: private games sign in through the Update sheet. Checks can answer `"no_access"`,
+  and `Drop.signed_in_as()`, `Drop.sign_out()` and the `sign_in_changed` signal are new.
 
 ## [0.7.0] - 2026-11-30
 

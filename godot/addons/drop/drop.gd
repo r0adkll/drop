@@ -22,9 +22,18 @@ extends Node
 ## [code]file_size[/code], and when they apply [code]version_name[/code], [code]whats_new[/code],
 ## [code]pull_request[/code] and [code]requires_reinstall[/code] ([code]"version_code"[/code] or
 ## [code]"signer"[/code]: the player must uninstall first). A key without a value is left out.
+##
+## [b]Private games.[/b] When the game's repository is private, a check answers
+## [code]"sign_in_required"[/code] until the player signs in with a GitHub account that can read it,
+## and [code]"no_access"[/code] for one that can't. [method show_update_sheet] signs them in: it shows
+## a code to enter on GitHub, then checks again by itself.
 
 ## Emitted whenever [member state] changes.
 signal state_changed(state: Dictionary)
+
+## Emitted when the player signs in to Drop or out of it, with the GitHub login, or
+## [code]""[/code] once signed out.
+signal sign_in_changed(login: String)
 
 ## Where Drop is with an Update. Its [code]status[/code] is one of [code]"idle"[/code],
 ## [code]"update_available"[/code] (with [code]update[/code] and the check's [code]result[/code]),
@@ -48,6 +57,7 @@ func _ready() -> void:
 	_android = Engine.get_singleton("DropAndroid")
 	_android.connect("state_changed", _on_state_changed)
 	_android.connect("check_finished", func(id: String, result: Dictionary) -> void: _check_finished.emit(id, result))
+	_android.connect("sign_in_changed", func(login: String) -> void: sign_in_changed.emit(login))
 	state = _android.getState()
 
 
@@ -60,7 +70,8 @@ func is_available() -> bool:
 ## [code]status[/code] is [code]"up_to_date"[/code]; [code]"available"[/code] (with
 ## [code]update[/code]); [code]"channel_ended"[/code] (the pull request closed: [code]update[/code],
 ## when present, is the default Channel's newest to switch to); [code]"reinstall_required"[/code]
-## (with [code]update[/code], which installs only after uninstalling); [code]"sign_in_required"[/code];
+## (with [code]update[/code], which installs only after uninstalling); [code]"sign_in_required"[/code]
+## or [code]"no_access"[/code] (a private game: see above);
 ## [code]"unknown_product"[/code] (nothing uploaded for this app yet); [code]"failed"[/code] (with
 ## [code]message[/code]); or [code]"unavailable"[/code] without the SDK.
 func check() -> Dictionary:
@@ -100,6 +111,18 @@ func asks_to_confirm_install() -> bool:
 ## packages yet.
 func install() -> bool:
 	return is_available() and _android.install()
+
+
+## The GitHub login the player is signed in to Drop as, for a private game, or [code]""[/code].
+func signed_in_as() -> String:
+	return _android.signedInAs() if is_available() else ""
+
+
+## Signs the player out of Drop, ending the session on the server too; [signal sign_in_changed]
+## follows.
+func sign_out() -> void:
+	if is_available():
+		_android.signOut()
 
 
 ## Cancels any download, deletes the downloaded file and goes back to idle.

@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,7 +36,9 @@ public class Drop(context: Context, private val config: DropConfig) {
 
   private val app = context.applicationContext
   private val store = DropStore(app)
-  private val checker = UpdateChecker(config.serverUrl, OkHttp.create())
+  private val engine = OkHttp.create()
+  private val checker = UpdateChecker(config.serverUrl, engine, sessionToken = { store.loadSession()?.token })
+  private val signInClient = SignInClient(config.serverUrl, engine)
   private val downloads = app.getSystemService(DownloadManager::class.java)
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var watching: Job? = null
@@ -44,6 +47,37 @@ public class Drop(context: Context, private val config: DropConfig) {
 
   /** Where Drop is with an Update, for the app's own hints and the Update sheet alike. */
   public val state: StateFlow<DropState> = mutableState.asStateFlow()
+
+  private val mutableSignedInAs = MutableStateFlow(store.loadSession()?.login)
+
+  /**
+   * The GitHub login the app is signed in to Drop as, for a Private product, or null
+   * (docs/design.md#sign-in).
+   */
+  public val signedInAs: StateFlow<String?> = mutableSignedInAs.asStateFlow()
+
+  /**
+   * Signs the Tester in to a Private product with GitHub's device flow: shows a code to enter on
+   * GitHub, then waits for them to approve. Collect it while showing the code; once it emits
+   * [SignInState.SignedIn], the session is saved and [check] can be called again. The Update sheet
+   * runs this itself when a check answers [UpdateCheckResult.SignInRequired].
+   */
+  public fun signIn(): Flow<SignInState> = signInClient.signIn { token, login ->
+    store.saveSession(SavedSession(token, login))
+    mutableSignedInAs.value = login
+  }
+
+  /** Signs out of Drop, ending the session on the server too. */
+  public suspend fun signOut() {
+    val session = store.loadSession() ?: return
+    forgetSession()
+    withContext(Dispatchers.IO) { signInClient.signOut(session.token) }
+  }
+
+  private fun forgetSession() {
+    store.clearSession()
+    mutableSignedInAs.value = null
+  }
 
   init {
     restore()
@@ -74,6 +108,7 @@ public class Drop(context: Context, private val config: DropConfig) {
   public suspend fun check(buildId: String): UpdateCheckResult = offer { installed -> checker.check(installed, buildId) }
 
   private suspend fun offer(ask: suspend (InstalledBuild) -> UpdateCheckResult): UpdateCheckResult {
+    val hadSession = store.loadSession() != null
     val result = withContext(Dispatchers.IO) {
       try {
         ask(installedBuild(app, config))
@@ -81,6 +116,8 @@ public class Drop(context: Context, private val config: DropConfig) {
         UpdateCheckResult.Failed(e.message ?: "Drop couldn't read the installed app.", e)
       }
     }
+    // The server no longer knows the session (signed out elsewhere, expired, or GitHub revoked it).
+    if (result == UpdateCheckResult.SignInRequired && hadSession) forgetSession()
     // A download or install in progress isn't interrupted by a check.
     val current = mutableState.value
     val replaceable = current is DropState.Idle || current is DropState.UpdateAvailable || current is DropState.NotInstallable
@@ -90,7 +127,8 @@ public class Drop(context: Context, private val config: DropConfig) {
         is UpdateCheckResult.OpenedInApp -> DropState.UpdateAvailable(result.update, result)
         is UpdateCheckResult.ReinstallRequired -> DropState.UpdateAvailable(result.update, result)
         is UpdateCheckResult.ChannelEnded -> result.update?.let { DropState.UpdateAvailable(it, result) } ?: DropState.Idle
-        UpdateCheckResult.AlreadyInstalled, is UpdateCheckResult.BuildExpired -> DropState.NotInstallable(result)
+        UpdateCheckResult.AlreadyInstalled, is UpdateCheckResult.BuildExpired,
+        UpdateCheckResult.SignInRequired, UpdateCheckResult.NoAccess -> DropState.NotInstallable(result)
         is UpdateCheckResult.Failed -> current
         else -> DropState.Idle
       }

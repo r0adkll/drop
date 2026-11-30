@@ -194,7 +194,8 @@ private fun describe(result: UpdateCheckResult): String = when (result) {
   is UpdateCheckResult.BuildExpired -> "The opened Build has expired."
   is UpdateCheckResult.ReinstallRequired -> "It's signed differently or has a lower version code, so it needs an uninstall first."
   is UpdateCheckResult.ChannelEnded -> if (result.update != null) "This Channel has ended; the default Channel's newest is offered." else "This Channel has ended, with nothing to switch to."
-  UpdateCheckResult.SignInRequired -> "This Product needs sign-in."
+  UpdateCheckResult.SignInRequired -> "This Product is private: sign in to check for Updates."
+  UpdateCheckResult.NoAccess -> "The signed-in GitHub account can't read this Product's repository."
   UpdateCheckResult.UnknownProduct -> "The server has no Builds of this app yet."
   is UpdateCheckResult.Failed -> "The check failed: ${result.message}"
 }

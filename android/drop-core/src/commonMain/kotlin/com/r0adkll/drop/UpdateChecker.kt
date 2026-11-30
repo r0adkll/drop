@@ -2,6 +2,7 @@ package com.r0adkll.drop
 
 import com.r0adkll.drop.api.apis.DefaultApi
 import com.r0adkll.drop.api.models.BuildCheck
+import com.r0adkll.drop.api.models.ErrorCode
 import com.r0adkll.drop.api.models.FormFactor as ApiFormFactor
 import com.r0adkll.drop.api.models.UpdateCheck
 import io.ktor.client.engine.HttpClientEngine
@@ -12,12 +13,21 @@ import kotlinx.serialization.json.Json
 import com.r0adkll.drop.api.models.ExpiredBuild as ApiExpiredBuild
 import com.r0adkll.drop.api.models.Update as ApiUpdate
 
-/** Asks a Drop server's Update check (docs/design.md#update-check) about an installed Build. */
+/**
+ * Asks a Drop server's Update check (docs/design.md#update-check) about an installed Build, with
+ * the app's session from [sessionToken] for a Private product (docs/design.md#sign-in).
+ */
 public class UpdateChecker(
   serverUrl: String,
   httpClientEngine: HttpClientEngine? = null,
+  private val sessionToken: () -> String? = { null },
 ) {
-  private val api = DefaultApi(baseUrl = serverUrl.trimEnd('/'), httpClientEngine = httpClientEngine, jsonSerializer = JSON)
+  private val api = DefaultApi(
+    baseUrl = serverUrl.trimEnd('/'),
+    httpClientEngine = httpClientEngine,
+    httpClientConfig = { config -> config.withSession(sessionToken) },
+    jsonSerializer = JSON,
+  )
 
   public suspend fun check(installed: InstalledBuild): UpdateCheckResult {
     val response = try {
@@ -37,7 +47,7 @@ public class UpdateChecker(
     }
     when (response.status) {
       404 -> return UpdateCheckResult.UnknownProduct
-      403 -> return UpdateCheckResult.SignInRequired
+      403 -> return refusal(response.response)
     }
     if (!response.success) return UpdateCheckResult.Failed("The server answered the Update check with HTTP ${response.status}.")
     val body = try {
@@ -82,7 +92,7 @@ public class UpdateChecker(
     when (response.status) {
       // An unknown ID, or a Build of another Product or Form factor.
       404 -> return UpdateCheckResult.Failed("Drop has no Build $buildId of this app.")
-      403 -> return UpdateCheckResult.SignInRequired
+      403 -> return refusal(response.response)
     }
     if (!response.success) return UpdateCheckResult.Failed("The server answered the check with HTTP ${response.status}.")
     val body = try {
@@ -105,6 +115,13 @@ public class UpdateChecker(
   }
 
   private fun missingUpdate() = UpdateCheckResult.Failed("The server's answer has no Update.")
+
+  /** A Private product's 403: no live session, or an account that can't read the repository. */
+  private suspend fun refusal(response: io.ktor.client.statement.HttpResponse): UpdateCheckResult =
+    when (errorCode(response)) {
+      ErrorCode.no_access -> UpdateCheckResult.NoAccess
+      else -> UpdateCheckResult.SignInRequired
+    }
 
   private companion object {
     val BUILD_ID = Regex("^[0-9A-Za-z]{8}$")

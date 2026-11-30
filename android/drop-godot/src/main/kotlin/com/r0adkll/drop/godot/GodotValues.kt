@@ -53,6 +53,7 @@ internal fun UpdateCheckResult.toGodot(): Dictionary = dictionary(
     is UpdateCheckResult.ChannelEnded -> "channel_ended"
     is UpdateCheckResult.ReinstallRequired -> "reinstall_required"
     UpdateCheckResult.SignInRequired -> "sign_in_required"
+    UpdateCheckResult.NoAccess -> "no_access"
     UpdateCheckResult.UnknownProduct -> "unknown_product"
     is UpdateCheckResult.Failed -> "failed"
   },

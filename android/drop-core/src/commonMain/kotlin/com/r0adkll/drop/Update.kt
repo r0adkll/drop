@@ -111,8 +111,14 @@ public sealed interface UpdateCheckResult {
   /** Every newer Build is signed differently; [update] is the newest, installable only after uninstalling. */
   public data class ReinstallRequired(val update: Update) : UpdateCheckResult
 
-  /** The Product's Builds need sign-in, which this server doesn't offer yet. */
+  /**
+   * The Product is private and the app isn't signed in, or its session has ended: sign the Tester in
+   * with `signIn()` and check again (docs/design.md#sign-in).
+   */
   public data object SignInRequired : UpdateCheckResult
+
+  /** The signed-in Tester's GitHub account can't read the Private product's repository. */
+  public data object NoAccess : UpdateCheckResult
 
   /** The server has no such Product: nothing has been uploaded for this application ID. */
   public data object UnknownProduct : UpdateCheckResult

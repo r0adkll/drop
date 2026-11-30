@@ -58,7 +58,13 @@ func _check() -> void:
 
 func _show(state: Dictionary) -> void:
 	var update: Dictionary = state.get("update", {})
-	_update_button.visible = state.status in ["update_available", "downloading", "ready_to_install", "failed"] and not update.is_empty()
+	# A private game's check asks for sign-in, which the Update sheet does.
+	var refusal: String = state.get("result", {}).get("status", "") if state.status == "not_installable" else ""
+	var signing_in := refusal in ["sign_in_required", "no_access"]
+	_update_button.text = "Sign in" if signing_in else "Update"
+	_update_button.visible = signing_in or (state.status in ["update_available", "downloading", "ready_to_install", "failed"] and not update.is_empty())
+	if signing_in:
+		_status.text = "Sign in with GitHub to get updates." if refusal == "sign_in_required" else "@%s can't get this game's updates." % Drop.signed_in_as()
 	match state.status:
 		"update_available":
 			_status.text = "Update available: " + update.headline

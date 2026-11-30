@@ -19,6 +19,9 @@ internal data class SavedUpdate(
   val verifiedAt: Long? = null,
 )
 
+/** The app's Drop session and the GitHub login it belongs to. */
+internal data class SavedSession(val token: String, val login: String)
+
 internal class DropStore(context: Context) {
   private val preferences = context.getSharedPreferences("com.r0adkll.drop", Context.MODE_PRIVATE)
 
@@ -34,8 +37,25 @@ internal class DropStore(context: Context) {
     preferences.edit().remove(KEY).apply()
   }
 
+  /** The app's session for a Private product (docs/design.md#sign-in), kept in the app's private storage. */
+  fun loadSession(): SavedSession? {
+    val token = preferences.getString(SESSION_TOKEN, null) ?: return null
+    val login = preferences.getString(SESSION_LOGIN, null) ?: return null
+    return SavedSession(token, login)
+  }
+
+  fun saveSession(session: SavedSession) {
+    preferences.edit().putString(SESSION_TOKEN, session.token).putString(SESSION_LOGIN, session.login).apply()
+  }
+
+  fun clearSession() {
+    preferences.edit().remove(SESSION_TOKEN).remove(SESSION_LOGIN).apply()
+  }
+
   private companion object {
     const val KEY = "saved_update"
+    const val SESSION_TOKEN = "session_token"
+    const val SESSION_LOGIN = "session_login"
     val JSON = Json { ignoreUnknownKeys = true }
   }
 }

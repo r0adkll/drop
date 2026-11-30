@@ -1,5 +1,7 @@
 package com.r0adkll.drop.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -19,21 +21,35 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.unit.sp
+import com.r0adkll.drop.SignInState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -115,7 +131,11 @@ internal fun DropUpdateSheetContent(drop: Drop, onDismiss: () -> Unit) {
           onDismiss = onDismiss,
         )
       }
-      is DropState.NotInstallable -> NotInstallable(current.result, onDismiss)
+      is DropState.NotInstallable -> when (current.result) {
+        UpdateCheckResult.SignInRequired -> SignIn(drop, startNow = false, onDismiss = onDismiss)
+        UpdateCheckResult.NoAccess -> NoAccess(drop, onDismiss)
+        else -> NotInstallable(current.result, onDismiss)
+      }
       is DropState.Downloading -> Downloading(current, onHide = onDismiss, onCancel = { drop.reset(); onDismiss() })
       is DropState.ReadyToInstall -> Ready(current.update, drop.asksToConfirmInstall(), installing = false, onInstall = { drop.install() }, onLater = onDismiss)
       is DropState.Installing -> Ready(current.update, drop.asksToConfirmInstall(), installing = true, onInstall = {}, onLater = onDismiss)
@@ -268,6 +288,133 @@ private fun ChannelEnded(update: Update?, onSwitch: () -> Unit, onDismiss: () ->
   } else {
     Actions(primary = stringResource(R.string.drop_switch_to, update.channel), onPrimary = { onSwitch() }, secondary = stringResource(R.string.drop_not_now), onSecondary = onDismiss)
   }
+}
+
+/**
+ * Signing in to a Private product (boards 1, 2 and 4 of the sign-in canvas): the device flow's code,
+ * then a check once GitHub approves, which moves the sheet on to whatever it finds. [startNow] skips
+ * the first screen, for Use another account.
+ */
+@Composable
+private fun SignIn(drop: Drop, startNow: Boolean, onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  var attempt by rememberSaveable { mutableIntStateOf(if (startNow) 1 else 0) }
+  var signIn by remember { mutableStateOf<SignInState?>(null) }
+  if (attempt > 0) {
+    LaunchedEffect(attempt) {
+      drop.signIn().collect { state ->
+        signIn = state
+        if (state is SignInState.SignedIn) drop.check()
+      }
+    }
+  }
+  val app = appLabel(context)
+  when (val state = signIn.takeIf { attempt > 0 }) {
+    null -> {
+      Header(stringResource(R.string.drop_sign_in_title), stringResource(R.string.drop_sign_in_subtitle, app))
+      Text(stringResource(R.string.drop_sign_in_body, app), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Actions(primary = stringResource(R.string.drop_sign_in_action), onPrimary = { attempt += 1 }, secondary = stringResource(R.string.drop_not_now), onSecondary = onDismiss)
+    }
+    SignInState.Starting -> {
+      Text(stringResource(R.string.drop_code_title), style = MaterialTheme.typography.headlineSmall)
+      Text(stringResource(R.string.drop_sign_in_starting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    }
+    is SignInState.EnterCode -> EnterCode(state, onCancel = onDismiss)
+    is SignInState.SignedIn -> {
+      Text(stringResource(R.string.drop_signed_in_checking, state.login), style = MaterialTheme.typography.bodyMedium)
+      LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    }
+    SignInState.Denied, SignInState.Expired -> {
+      Text(stringResource(R.string.drop_code_expired_title), style = MaterialTheme.typography.headlineSmall)
+      Text(stringResource(R.string.drop_code_expired_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Actions(primary = stringResource(R.string.drop_get_new_code), onPrimary = { attempt += 1 }, secondary = stringResource(R.string.drop_not_now), onSecondary = onDismiss)
+    }
+    SignInState.Unavailable -> {
+      Header(stringResource(R.string.drop_sign_in_title), stringResource(R.string.drop_sign_in_subtitle, app))
+      Text(stringResource(R.string.drop_sign_in_unavailable), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Actions(primary = stringResource(R.string.drop_close), onPrimary = { onDismiss() }, secondary = null, onSecondary = {})
+    }
+    is SignInState.Failed -> {
+      Header(stringResource(R.string.drop_sign_in_title), stringResource(R.string.drop_sign_in_subtitle, app))
+      Text(stringResource(R.string.drop_sign_in_failed, state.message), style = MaterialTheme.typography.bodyMedium)
+      Actions(primary = stringResource(R.string.drop_try_again), onPrimary = { attempt += 1 }, secondary = stringResource(R.string.drop_not_now), onSecondary = onDismiss)
+    }
+  }
+}
+
+/** The code to enter on GitHub, with Open GitHub and a countdown (board 2). */
+@Composable
+private fun EnterCode(state: SignInState.EnterCode, onCancel: () -> Unit) {
+  val context = LocalContext.current
+  var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+  LaunchedEffect(state) {
+    while (true) {
+      delay(1_000)
+      now = System.currentTimeMillis()
+    }
+  }
+  val minutes = ((state.expiresAt.toEpochMilliseconds() - now + 59_999) / 60_000).toInt().coerceAtLeast(0)
+  val copy = { copyCode(context, state.userCode) }
+  Text(stringResource(R.string.drop_code_title), style = MaterialTheme.typography.headlineSmall)
+  Row(
+    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Text(state.userCode, style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp))
+    IconButton(onClick = copy) {
+      Icon(painterResource(R.drawable.drop_ic_copy), contentDescription = stringResource(R.string.drop_copy_code), tint = MaterialTheme.colorScheme.primary)
+    }
+  }
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    listOf(R.string.drop_code_step_open, R.string.drop_code_step_approve, R.string.drop_code_step_return).forEachIndexed { index, step ->
+      Text("${index + 1}. ${stringResource(step)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+  }
+  Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+    Text(pluralStringResource(R.plurals.drop_code_waiting, minutes, minutes), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  }
+  Actions(
+    primary = stringResource(R.string.drop_open_github),
+    onPrimary = {
+      copy()
+      openUrl(it, state.verificationUri)
+    },
+    secondary = stringResource(R.string.drop_cancel),
+    onSecondary = onCancel,
+  )
+}
+
+/** Signed in with an account that can't read the repository (board 3). */
+@Composable
+private fun NoAccess(drop: Drop, onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val login by drop.signedInAs.collectAsState()
+  var anotherAccount by rememberSaveable { mutableStateOf(false) }
+  if (anotherAccount) return SignIn(drop, startNow = true, onDismiss = onDismiss)
+  Header(stringResource(R.string.drop_no_access_title), login?.let { stringResource(R.string.drop_no_access_subtitle, it) }, gone = true)
+  Text(stringResource(R.string.drop_no_access_body, appLabel(context)), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Button(onClick = { scope.launch { drop.check() } }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(stringResource(R.string.drop_try_again)) }
+    OutlinedButton(
+      onClick = {
+        scope.launch {
+          drop.signOut()
+          anotherAccount = true
+        }
+      },
+      modifier = Modifier.fillMaxWidth().height(48.dp),
+    ) { Text(stringResource(R.string.drop_use_another_account)) }
+    TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(stringResource(R.string.drop_close)) }
+  }
+}
+
+private fun copyCode(context: Context, code: String) {
+  val clipboard = context.getSystemService(ClipboardManager::class.java)
+  clipboard.setPrimaryClip(ClipData.newPlainText("GitHub code", code))
 }
 
 @Composable

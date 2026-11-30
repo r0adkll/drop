@@ -225,6 +225,12 @@ so they can't update to or from Drop's.
    Or build your own UI from `check()`, `download()`, `canInstall()`,
    `installPermissionIntent()` and `install()`.
 
+   For a private repository, `check()` answers `SignInRequired` until the tester signs in with a
+   GitHub account that can read it, and `NoAccess` for one that can't: show the sheet for those too,
+   and it signs them in with a code they enter on GitHub, then checks again. `drop.signedInAs` and
+   `drop.signOut()` let a settings screen show and end it; `drop.signIn()` is the flow the sheet
+   runs, for your own UI.
+
 **Open in App.** A Build page's **Open in App** opens your app at the `open-in-app` link its
 upload gave, aimed at your app's package alone, so a store build that claims the same scheme never
 answers it ([ADR 0018](docs/adr/0018-open-in-app.md)). Declare the link only in the variants that
@@ -312,6 +318,10 @@ Godot 4.5 or later; Drop is tested with 4.7.
    game being closed. `Drop.download()`, `can_install()`, `open_install_permission()` and `install()`
    let you draw the whole flow yourself; [`drop.gd`](godot/addons/drop/drop.gd) documents every
    result and state.
+
+   For a private repository, add `"sign_in_required"` and `"no_access"` to the statuses that show
+   the badge: the Update sheet signs the player in with GitHub, then checks again. `Drop.signed_in_as()`,
+   `Drop.sign_out()` and the `sign_in_changed` signal let a settings screen show and end it.
 
 Export on CI headless and upload the APK with the Drop Action. The export stamps itself from the same
 environment as the upload, so a job-level `DROP_CHANNEL` names the Channel once for both:
